@@ -410,7 +410,9 @@ export function buildIsolatedEnv(
     // while the credential profile stays DEFAULT: readClaudeOAuthToken
     // resolves CLAUDE_MEM_CLAUDE_CONFIG_DIR independently below and injects
     // CLAUDE_CODE_OAUTH_TOKEN at spawn time, so the child never needs the
-    // (nonexistent) login of the stamped dir. An explicit
+    // (nonexistent) login of the stamped dir (#7098 keeps that true across
+    // the #6650 near-expiry window: the store skip only applies to children
+    // that can reach the store themselves). An explicit
     // CLAUDE_MEM_CLAUDE_CONFIG_DIR profile keeps its own stamp above — its
     // credential identity and transcript store are one dir by design
     // (#2753), and the transcript-only setting never overrides it.
@@ -490,12 +492,17 @@ export function buildOpenCodeEnv(): NodeJS.ProcessEnv {
  *
  * Behavior per OAuthTokenResult:
  *   - present: inject as CLAUDE_CODE_OAUTH_TOKEN env var, clear stale marker.
- *     A stored login close to expiry is left to the CLI instead (#6650).
+ *     A stored login close to expiry is left to the CLI instead (#6650),
+ *     unless the child cannot reach the credential store (transcript-only
+ *     CLAUDE_CONFIG_DIR stamp, #7098), which gets the still-valid token.
  *   - expired: do NOT inject. Log re-login message. Write stale marker so
  *     the session-start hook can surface the message to the user.
  *   - absent: proceed without the token. Worker may fall back to
  *     ANTHROPIC_API_KEY or other auth. Without one, log a WARN and pass the
  *     reason to onUnusableLogin for the session notice (#6319).
+ *   - expired copy in .credentials.json because the macOS keychain could not
+ *     be read: no stale marker (/login would not help), and the reason goes to
+ *     onUnusableLogin in case the CLI cannot renew it either (#5250).
  *   - expired because the CLI ended the login (no refresh token left): the
  *     stale marker as for expired, then the absent handling (#6319).
  *
@@ -626,19 +633,42 @@ export async function buildIsolatedEnvWithFreshOAuth(
     return restoreExplicitCredentials('token read failed');
   }
 
+  // #7098 — the #6650 handoff only works when the child reads the same
+  // credential store the worker just read. A transcript-only
+  // CLAUDE_CONFIG_DIR redirects the child elsewhere (buildIsolatedEnv), and
+  // that directory has no login, so leaving the refresh to the CLI there
+  // produces "Not logged in" until an interactive session refreshes the
+  // default profile. Compare the CLAUDE_CONFIG_DIR stamp the child got with
+  // the one this profile implies, not the paths: on macOS Claude Code picks
+  // its keychain entry from whether CLAUDE_CONFIG_DIR is SET (#4149), so a
+  // transcript dir that names ~/.claude still sends the child to a suffixed
+  // entry the worker never read. Explicit profile: stamped with exactly its
+  // configDir. Default profile: left unset.
+  const childConfigDir = isolatedEnv.CLAUDE_CONFIG_DIR;
+  const childCanRefreshStoredLogin = credentialProfile.explicitConfigDir
+    ? childConfigDir === credentialProfile.configDir
+    : childConfigDir === undefined;
+
   switch (result.kind) {
     case 'present':
       // #6650: a child given the token by env keeps it for its whole run and
       // cannot refresh it. Claude Code refreshes a stored login in its last
       // minutes and revokes the old token, so near expiry the child reads
       // the store itself, as it does once the login has lapsed.
-      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt)) {
+      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt) && childCanRefreshStoredLogin) {
         logger.info('OAUTH', 'Stored Claude Code login is about to be refreshed; leaving it to the CLI', {
           source: result.source,
           expiresAt: result.expiresAt,
         });
         clearStaleMarker();
         break;
+      }
+      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt)) {
+        logger.info('OAUTH', 'Injecting stored Claude Code login close to expiry; the child cannot reach the credential store', {
+          source: result.source,
+          expiresAt: result.expiresAt,
+          configDir: childConfigDir,
+        });
       }
       isolatedEnv.CLAUDE_CODE_OAUTH_TOKEN = result.token;
       logger.info('OAUTH', 'Injected fresh CLAUDE_CODE_OAUTH_TOKEN at spawn-time', {
@@ -648,6 +678,14 @@ export async function buildIsolatedEnvWithFreshOAuth(
       clearStaleMarker();
       break;
     case 'expired':
+      // #5250: the marker tells the user to run /login, which cannot restore
+      // this worker's keychain access. If the child is signed out too, the
+      // reason passed to onUnusableLogin below becomes the notice instead.
+      if (result.keychainLookupFailed) {
+        logger.warn('OAUTH', `Refusing to inject the expired login in .credentials.json: ${result.reason}`, { expiresAt: result.expiresAt });
+        clearStaleMarker();
+        break;
+      }
       logger.warn(
         'OAUTH',
         `Refusing to inject expired CLAUDE_CODE_OAUTH_TOKEN: ${result.reason}. Run /login in Claude Code (or \`claude auth login\` in a terminal) to refresh it.`,
@@ -668,7 +706,11 @@ export async function buildIsolatedEnvWithFreshOAuth(
   // Leave lapsed logins to the CLI's refresh flow without the spent key taking
   // precedence. A login the CLI ENDED has no refresh token left (#6319), so,
   // like a missing one, it leaves the child nothing to run on.
-  if (result.kind === 'present' || (result.kind === 'expired' && result.loginEnded === undefined)) return isolatedEnv;
+  if (result.kind === 'present') return isolatedEnv;
+  if (result.kind === 'expired' && result.loginEnded === undefined) {
+    if (result.keychainLookupFailed) onUnusableLogin?.(result.reason);
+    return isolatedEnv;
+  }
   if (hasExplicitCredentials) return restoreExplicitCredentials(result.kind === 'absent' ? 'token absent' : 'login ended');
   // #6319: this used to be a DEBUG line, so at INFO the log went quiet while
   // every observer call answered "Not logged in". The `present` branch logs

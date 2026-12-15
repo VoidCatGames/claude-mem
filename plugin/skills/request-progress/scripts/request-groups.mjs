@@ -1,3 +1,29 @@
+/*!
+ * This file bundles code from Zod v4.6.7 (https://zod.dev),
+ * distributed under the MIT License below:
+ *
+ * MIT License
+ *
+ * Copyright (c) 2025 Colin McDonnell
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
 var __defProp = Object.defineProperty;
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __esm = (fn, res, err) => function __init() {
@@ -362,7 +388,7 @@ var init_hook_constants = __esm({
       HOOK_READINESS_WAIT: 1e4,
       // Per-hook wait for an already-starting worker to finish DB/search init
       POST_SPAWN_WAIT: 15e3,
-      // Wait for daemon to start after spawn (starts in <1s on Linux, 6-8s on macOS with Chroma)
+      // Wait for daemon to start after spawn
       READINESS_WAIT: 3e4,
       // Wait for DB + search init after spawn (typically <5s)
       PORT_IN_USE_WAIT: 3e3,
@@ -450,6 +476,15 @@ var init_install_port = __esm({
   }
 });
 
+// src/shared/api-agent-limits.ts
+var DEFAULT_API_AGENT_LIMITS;
+var init_api_agent_limits = __esm({
+  "src/shared/api-agent-limits.ts"() {
+    "use strict";
+    DEFAULT_API_AGENT_LIMITS = { timeoutMs: 6e5, maxOutputTokens: 16e3 };
+  }
+});
+
 // src/shared/paths.ts
 import { join as join5, dirname as dirname2, basename as basename2 } from "path";
 import { homedir as homedir4 } from "os";
@@ -509,7 +544,6 @@ var init_paths = __esm({
       // boot before it opens the database, and the outcome of the last one.
       pendingRestore: () => join5(DATA_DIR, "backups", "restore-pending.json"),
       lastRestore: () => join5(DATA_DIR, "backups", "last-restore.json"),
-      chroma: () => join5(DATA_DIR, "chroma"),
       combinedCerts: () => join5(DATA_DIR, "combined_certs.pem"),
       transcriptsConfig: () => join5(DATA_DIR, "transcript-watch.json"),
       transcriptsState: () => join5(DATA_DIR, "transcript-watch-state.json"),
@@ -877,15 +911,6 @@ ${err.stack ?? ""}
   }
 });
 
-// src/shared/api-agent-limits.ts
-var DEFAULT_API_AGENT_LIMITS;
-var init_api_agent_limits = __esm({
-  "src/shared/api-agent-limits.ts"() {
-    "use strict";
-    DEFAULT_API_AGENT_LIMITS = { timeoutMs: 6e5, maxOutputTokens: 16e3 };
-  }
-});
-
 // src/shared/chat-completions-url.ts
 function isHttpUrl(value) {
   try {
@@ -957,18 +982,18 @@ var init_openrouter_base_url = __esm({
 });
 
 // src/shared/SettingsDefaultsManager.ts
-import { readFileSync as readFileSync5, existsSync as existsSync7, writeFileSync } from "fs";
-import { basename as basename3, dirname as dirname4, join as join8 } from "path";
-import { homedir as homedir6, hostname } from "os";
+import { readFileSync as readFileSync4, existsSync as existsSync6, writeFileSync } from "fs";
+import { basename as basename3, dirname as dirname4, join as join7 } from "path";
+import { homedir as homedir5, hostname } from "os";
 import { parseEnv } from "util";
 function coercePersistedSettingValue(value) {
   return typeof value === "boolean" ? String(value) : value;
 }
 function envFileSetsAnthropicBaseUrl(settingsPath) {
-  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join8(dirname4(settingsPath), ".env");
+  const envFile = process.env.CLAUDE_MEM_ENV_FILE ?? join7(dirname4(settingsPath), ".env");
   try {
-    if (!existsSync7(envFile)) return false;
-    const parsed = parseEnv(stripUtf8Bom(readFileSync5(envFile, "utf-8")));
+    if (!existsSync6(envFile)) return false;
+    const parsed = parseEnv(stripUtf8Bom(readFileSync4(envFile, "utf-8")));
     return Boolean(parsed.ANTHROPIC_BASE_URL);
   } catch {
     return true;
@@ -991,17 +1016,24 @@ function hasRetiredOpenRouterDefault(flatSettings) {
   const baseUrl = typeof flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL === "string" ? flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim() : "";
   return baseUrl === "" || isOpenRouterApiUrl(baseUrl);
 }
-function raisedDefaultMarkerPath(settingsPath, raised) {
-  return join8(dirname4(settingsPath), `.${basename3(settingsPath)}.${raised.markerTag}`);
+function migrationMarkerPath(settingsPath, markerTag) {
+  return join7(dirname4(settingsPath), `.${basename3(settingsPath)}.${markerTag}`);
 }
-function markRaisedDefaultDone(settingsPath, raised) {
+function markSettingsMigrationDone(settingsPath, markerTag) {
   try {
-    writeFileSync(raisedDefaultMarkerPath(settingsPath, raised), (/* @__PURE__ */ new Date()).toISOString(), {
+    writeFileSync(migrationMarkerPath(settingsPath, markerTag), (/* @__PURE__ */ new Date()).toISOString(), {
       encoding: "utf-8",
       mode: 384
     });
   } catch {
   }
+}
+function warnRemoteChromaUnsupportedOnce(target, warn = console.warn) {
+  if (warnedRemoteChromaTargets.has(target)) return;
+  warnedRemoteChromaTargets.add(target);
+  warn(
+    `[SETTINGS] CLAUDE_MEM_CHROMA_MODE=remote is no longer supported; search by meaning is disabled (${target}). Set CLAUDE_MEM_SEARCH_BY_MEANING=true to use the local in-process index instead.`
+  );
 }
 function migratedCloudSyncHubUrl(raw) {
   if (typeof raw !== "string") return null;
@@ -1017,7 +1049,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, warnedRemoteChromaTargets, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1033,7 +1065,9 @@ var init_SettingsDefaultsManager = __esm({
     DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST = "ziczmqtpmaxbornfghye.supabase.co";
     CANONICAL_CLOUD_SYNC_HUB_URL = "https://sync.cmem.ai";
     RETIRED_OPENROUTER_DEFAULT_MODELS = /* @__PURE__ */ new Set([
-      "xiaomi/mimo-v2-flash:free"
+      "xiaomi/mimo-v2-flash:free",
+      // OpenRouter lists no endpoint for it any more: every observer call 404s (#7179).
+      "cohere/north-mini-code:free"
     ]);
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
@@ -1062,7 +1096,10 @@ var init_SettingsDefaultsManager = __esm({
       // memory, like the deadlines.
       { key: "CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS", legacy: "400000", markerTag: "observer-max-conversation-chars-v1", unit: " chars", applyOnlyWhenSaved: false }
     ];
-    raisedDefaultFailuresReported = /* @__PURE__ */ new Set();
+    settingsMigrationFailuresReported = /* @__PURE__ */ new Set();
+    SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
+    SEARCH_DISTANCE_MIGRATION = "search-cosine-distance-migrated-v1";
+    warnedRemoteChromaTargets = /* @__PURE__ */ new Set();
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
@@ -1163,13 +1200,16 @@ var init_SettingsDefaultsManager = __esm({
         // Empty by default, can be set via UI or env
         CLAUDE_MEM_OPENROUTER_API_KEYS: "",
         // Optional extra keys (newline/comma separated). Rotates on rate_limit/quota_exhausted/auth_invalid — see src/shared/api-key-pool.ts.
-        // Default OpenRouter model (free tier). The same id is hard-coded in
-        // src/ui/viewer/constants/settings.ts (DEFAULT_SETTINGS) and three times in
-        // openclaw/install.sh (settings defaults, openrouter override, completion
-        // summary); tests/shared/settings-defaults-manager.test.ts keeps them equal.
+        // Default OpenRouter model (free tier). The same id is hard-coded three
+        // times in openclaw/install.sh (settings defaults, openrouter override,
+        // completion summary); tests/shared/settings-defaults-manager.test.ts keeps
+        // them equal, and the hosted server runtime falls back to it through
+        // OpenRouterObservationProvider when CLAUDE_MEM_SERVER_MODEL is unset.
         // Changing it strands installs that were seeded with the old id: add that
         // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
-        CLAUDE_MEM_OPENROUTER_MODEL: "cohere/north-mini-code:free",
+        // Picked 2026-12-13: 97.9% of 38,177 observer turns succeeded on it in the
+        // week before, and two providers serve it.
+        CLAUDE_MEM_OPENROUTER_MODEL: "meta/muse-ember-1.1:free",
         CLAUDE_MEM_OPENROUTER_BASE_URL: "",
         // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
         CLAUDE_MEM_OPENROUTER_TEMPERATURE: "",
@@ -1240,9 +1280,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: "0.92",
         CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE: "0.95",
-        CLAUDE_MEM_DATA_DIR: join8(homedir6(), ".claude-mem"),
+        CLAUDE_MEM_DATA_DIR: join7(homedir5(), ".claude-mem"),
         CLAUDE_MEM_LOG_LEVEL: "INFO",
-        CLAUDE_MEM_PYTHON_VERSION: "3.13",
         CLAUDE_CODE_PATH: "",
         // Empty means auto-detect via 'which claude'
         CLAUDE_MEM_CLAUDE_CONFIG_DIR: "",
@@ -1263,6 +1302,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: "true",
         CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE: "false",
         CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY: "true",
+        CLAUDE_MEM_BRANCH_SCOPED_MEMORY: "true",
         CLAUDE_MEM_REINFORCE_ALPHA: "0",
         // ACT-R reinforcement weight for SessionStart ranking. 0 = off (the N most recent observations, unchanged); >0 lets re-confirmed older observations climb into the window
         CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: "true",
@@ -1271,6 +1311,8 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' = no work-state section at SessionStart and no work_state_* MCP tools, for hosts that track work their own way
         CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: "false",
         // opt-in grouped writes: only 'true' adds the `items` form to work_state_write
+        CLAUDE_MEM_COMPACTION_NOTE_ENABLED: "false",
+        // opt-in: after a compaction, open the block with this thread's own prompts and the project's last recorded work state
         CLAUDE_MEM_ENRICH_ALL_TOOLS: "false",
         // opt-in: only 'true' extends error enrichment to third-party OpenCode tools
         CLAUDE_MEM_AUTO_CLEAR_ENABLED: "false",
@@ -1287,7 +1329,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_FOLDER_USE_LOCAL_MD: "false",
         // When true, writes to CLAUDE.local.md instead of CLAUDE.md
         CLAUDE_MEM_TRANSCRIPTS_ENABLED: "true",
-        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join8(homedir6(), ".claude-mem", "transcript-watch.json"),
+        CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH: join7(homedir5(), ".claude-mem", "transcript-watch.json"),
         CLAUDE_MEM_CODEX_TRANSCRIPT_INGESTION: "false",
         // Codex subagent rollouts through the transcript watch: each one's tool
         // calls are new observer spend (the gateway allowance, or the user's own
@@ -1337,6 +1379,10 @@ var init_SettingsDefaultsManager = __esm({
         // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: "",
         CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
+        CLAUDE_MEM_RULES_INJECT_MODE: "file",
+        // 'file' = saved rules only in MY-RULES.md; 'smart' = also sent at session start and with matching prompts (rules-inject-mode.ts)
+        CLAUDE_MEM_RULES_STATIC_MAX_CHARS: "",
+        // 'smart' only: the person's own cap on the session-start rules. Empty = only the 10,000-character block limit
         CLAUDE_MEM_TIER_ROUTING_ENABLED: "true",
         // Route observations to models by complexity
         CLAUDE_MEM_TIER_SIMPLE_MODEL: "haiku",
@@ -1347,42 +1393,6 @@ var init_SettingsDefaultsManager = __esm({
         // #2289 — $TIER:fast resolves here (portable alias)
         CLAUDE_MEM_TIER_SMART_MODEL: "sonnet",
         // #2289 — $TIER:smart resolves here (portable alias)
-        CLAUDE_MEM_CHROMA_ENABLED: "true",
-        // Set to 'false' to disable Chroma and use SQLite-only search
-        CLAUDE_MEM_CHROMA_MODE: "local",
-        // 'local' uses persistent chroma-mcp via uvx, 'remote' connects to existing server
-        CLAUDE_MEM_CHROMA_HOST: "127.0.0.1",
-        CLAUDE_MEM_CHROMA_PORT: "8000",
-        CLAUDE_MEM_CHROMA_SSL: "false",
-        CLAUDE_MEM_CHROMA_API_KEY: "",
-        CLAUDE_MEM_CHROMA_TENANT: "default_tenant",
-        CLAUDE_MEM_CHROMA_DATABASE: "default_database",
-        CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: "120000",
-        CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: "600000",
-        // Chroma embedding/index writes can exceed the MCP SDK's 60s default
-        CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: "5000",
-        // Bound burst imports without changing normal live indexing
-        CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: "1",
-        // Bulk backfill sleeps (row write time x ratio) after each row: 1 = at most ~50% duty, 0 = off, max 10. Live sync is never paced
-        CLAUDE_MEM_CHROMA_PROCESS_NICE: "10",
-        // chroma-mcp starts as `nice -n N uvx ...` where `nice` exists (not Windows). 0 = off, max 19
-        CLAUDE_MEM_CHROMA_MAX_THREADS: "0",
-        // Opt-in cap on chroma-mcp's embedding threads and Linux CPU affinity (`taskset`). 0 = off: 39f110260 removed an always-on cap that slowed backfill. 2 suits machines where chroma-mcp pins cores (#6365)
-        CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: "default",
-        // uvx --exclude-newer cutoff that freezes chroma-mcp's resolve (#3610). Not a date: this file seeds every default, and a seeded date would never follow a release's bump. '' = off (mirrors without PEP 700 upload times); or a YYYY-MM-DD date / RFC 3339 timestamp
-        // Embedding function used when creating the Chroma collection. 'default' is
-        // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
-        // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
-        // API-backed, need the vendor's API key in the environment, and send your
-        // memory text to that vendor. Any other value is rejected. Applies to new
-        // collections only — changing it requires re-indexing.
-        CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: "default",
-        // How observation facts enter the vector index. 'separate' keeps the
-        // historical one-document-per-fact shape; 'joined' embeds one document for
-        // all of a row's facts; 'off' leaves them out and indexes the narrative and
-        // other fields. Changing it rebuilds the collection from SQLite once, at
-        // the next worker start, so the old documents go away (#6818).
-        CLAUDE_MEM_CHROMA_FACT_MODE: "separate",
         // The server's search by meaning (pgvector): it embeds every observation
         // in process, existing rows in the background at startup. 'true'
         // turns it on and 'false' off. 'auto' turns it on for a new database and
@@ -1393,24 +1403,26 @@ var init_SettingsDefaultsManager = __esm({
         // current model (search by meaning just turned on, or the model changed)
         // embeds them in the background, which can take hours on a large store.
         // That start caps the embedder at this many CPU threads until the next
-        // restart: empty is half the machine's threads, 0 is every thread. This
-        // applies to the hosted server only: local Chroma uses
-        // CLAUDE_MEM_CHROMA_MAX_THREADS, CLAUDE_MEM_CHROMA_PROCESS_NICE, and
-        // CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO.
+        // restart: empty is half the machine's threads, 0 is every thread.
         CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: "",
         // Embedding model the server's search by meaning uses: a key of
         // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-        // their vector widths. 'all-MiniLM-L6-v2' is Chroma's default
+        // their vector widths. 'all-MiniLM-L6-v2' is the English default
         // (English-tuned). Any other value is rejected. Changing it re-embeds
         // every observation, and search by meaning covers only rows already
         // re-embedded until that finishes.
+        CLAUDE_MEM_EMBEDDING_PROCESS_NICE: "10",
+        // Local embedding host starts under `nice -n N` where `nice` exists (non-Windows). 0 = off, max 19.
+        CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: "1",
+        // Local backfill sleeps (batch embed time x ratio) after each batch: 1 = ~50% duty, 0 = off, max 10.
+        CLAUDE_MEM_EMBEDDING_MAX_THREADS: "",
+        // Local embedding host intra-op thread cap: '' = half the CPU cores, 0 = uncapped.
         CLAUDE_MEM_EMBEDDING_MODEL: "all-MiniLM-L6-v2",
-        CLAUDE_MEM_CHROMA_UVX_PATH: "",
-        // Empty = search uv's install folders, then PATH (#4195)
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
+        CLAUDE_MEM_SEARCH_BY_MEANING: "true",
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -1438,6 +1450,10 @@ var init_SettingsDefaultsManager = __esm({
         // Oversized-field condensation deadline (field-optimizer.ts); a request to the same backend, so the same deadline
         CLAUDE_MEM_FIELD_CONDENSE_ENABLED: "true",
         // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
+        CLAUDE_MEM_TRANSCRIPT_SEGMENTS_ENABLED: "true",
+        // keep each turn's user and assistant words locally so search can show the conversation behind a memory
+        CLAUDE_MEM_CONVERSATION_OBSERVER_ENABLED: "true",
+        // one extra observer call per turn for conversation signals (corrections, commitments, frustration, overconfidence)
         CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: "",
         // Optional streaming thinking-token cap (estimated_tokens) for Claude condense calls; empty = uncapped (#6503)
         CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: "",
@@ -1477,7 +1493,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_PRO_FALLBACK_ACTION: "",
         // The gateway's "what to do" for that rejection
         CLAUDE_MEM_PRO_FALLBACK_URL: "",
-        // The gateway's link for that rejection ('' = the cmem.ai/pro renewal link)
+        // The gateway's link for that rejection ('' = the cmem.ai/account renewal link)
         CLAUDE_MEM_PRO_MEMORY_KEY: "",
         // One-shot browser-pairing memory key, staged until provider selection (settings.json is chmod 0600 by the installer)
         CLAUDE_MEM_PRO_MEMORY_BASE_URL: "",
@@ -1566,6 +1582,12 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_HINDSIGHT_URL: "http://localhost:8888",
         CLAUDE_MEM_HINDSIGHT_API_KEY: "",
         CLAUDE_MEM_HINDSIGHT_BANK_ID: "claude-mem",
+        // Optional gbrain export: each new observation is written as a page in the
+        // gbrain brain the local `gbrain` command already uses. Off by default.
+        // File/env only (not in the viewer schema, so POST /api/settings ignores them).
+        CLAUDE_MEM_GBRAIN_ENABLED: "false",
+        CLAUDE_MEM_GBRAIN_BIN: "gbrain",
+        CLAUDE_MEM_GBRAIN_SLUG_PREFIX: "claude-mem",
         // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
         // observations land. Default on; no-op when no Grok Bot seats exist.
         CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: "true",
@@ -1622,6 +1644,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_DEDUP_MAX_BACKFILL_ROWS: "50000",
         // dedup-scan skips a project with more rows than this (memory safety)
         CLAUDE_MEM_TOOL_USES_SEARCH_ENABLED: "false",
+        CLAUDE_MEM_TOOL_RESULT_PREVIEW_ENABLED: "false",
         CLAUDE_MEM_TOOL_USES_RETENTION_DAYS: "0",
         // 0 = keep forever (default); N = purge linked tool_uses older than N days at worker start
         CLAUDE_MEM_LOG_RETENTION_DAYS: "30",
@@ -1671,12 +1694,12 @@ var init_SettingsDefaultsManager = __esm({
       static normalizeWorkerHost(host) {
         return host === "localhost" ? "127.0.0.1" : host;
       }
-      static finalizeSettings(settings2, applyEnvOverrides) {
-        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2) : settings2;
+      static finalizeSettings(settings2, applyEnvOverrides, warn = console.warn) {
+        const result = applyEnvOverrides ? this.applyEnvOverrides(settings2, warn) : settings2;
         result.CLAUDE_MEM_WORKER_HOST = this.normalizeWorkerHost(result.CLAUDE_MEM_WORKER_HOST);
         const dataDir = result.CLAUDE_MEM_DATA_DIR?.trim();
         if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
-          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join8(expandHome(dataDir), "transcript-watch.json");
+          result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join7(expandHome(dataDir), "transcript-watch.json");
         }
         return result;
       }
@@ -1684,32 +1707,57 @@ var init_SettingsDefaultsManager = __esm({
         const value = this.get(key);
         return parseInt(value, 10);
       }
-      static applyEnvOverrides(settings2) {
+      static environmentOverride(key, warn = console.warn) {
+        if (process.env[key] !== void 0) return process.env[key];
+        if (key === "CLAUDE_MEM_EMBEDDING_PROCESS_NICE") return process.env.CLAUDE_MEM_CHROMA_PROCESS_NICE;
+        if (key === "CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO") return process.env.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO;
+        if (key === "CLAUDE_MEM_EMBEDDING_MAX_THREADS") {
+          const legacyThreads = process.env.CLAUDE_MEM_CHROMA_MAX_THREADS?.trim();
+          return legacyThreads && legacyThreads !== "0" ? legacyThreads : void 0;
+        }
+        if (key !== "CLAUDE_MEM_SEARCH_BY_MEANING") return void 0;
+        if (process.env.CLAUDE_MEM_DISABLE_VECTOR_SEARCH?.trim().toLowerCase() === "true") return "false";
+        if (process.env.CLAUDE_MEM_CHROMA_MODE?.trim().toLowerCase() === "remote") {
+          warnRemoteChromaUnsupportedOnce("env", warn);
+          return "false";
+        }
+        const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+        return legacyMeaning === "true" || legacyMeaning === "false" ? legacyMeaning : void 0;
+      }
+      /** Test seam to clear once-per-target remote Chroma warnings between isolated tests. */
+      static resetRemoteChromaWarningsForTest() {
+        warnedRemoteChromaTargets.clear();
+      }
+      static applyEnvOverrides(settings2, warn = console.warn) {
         const result = { ...settings2 };
         for (const key of Object.keys(this.DEFAULTS)) {
-          if (process.env[key] !== void 0) {
-            result[key] = process.env[key];
-          }
+          const override = this.environmentOverride(key, warn);
+          if (override !== void 0) result[key] = override;
         }
         return result;
       }
       static loadFromFile(settingsPath, applyEnvOverrides = true, options = {}) {
         const warn = options.warn ?? console.warn;
+        const finalize2 = (settings2) => this.finalizeSettings(settings2, applyEnvOverrides, warn);
         try {
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          if (!existsSync7(settingsPath)) {
+          if (!existsSync6(settingsPath)) {
             if (!options.readOnly) {
               try {
-                writeJsonFileAtomic(settingsPath, defaults, { mode: 384 });
-                for (const raised of CHANGED_SHIPPED_DEFAULTS) markRaisedDefaultDone(settingsPath, raised);
+                const seeded = { ...defaults };
+                delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
+                writeJsonFileAtomic(settingsPath, seeded, { mode: 384 });
+                for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
                 warn("[SETTINGS] Created settings file with defaults:", settingsPath);
               } catch (error62) {
                 warn("[SETTINGS] Failed to create settings file, using in-memory defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
               }
             }
-            return this.finalizeSettings(defaults, applyEnvOverrides);
+            return finalize2(defaults);
           }
-          const settingsData = readFileSync5(settingsPath, "utf-8");
+          const settingsData = readFileSync4(settingsPath, "utf-8");
           const settings2 = parseJsonWithBom(settingsData);
           let flatSettings = settingsTarget(settings2);
           const hasNestedEnv = flatSettings !== settings2;
@@ -1808,9 +1856,9 @@ var init_SettingsDefaultsManager = __esm({
             }
           }
           for (const raised of CHANGED_SHIPPED_DEFAULTS) {
-            if (existsSync7(raisedDefaultMarkerPath(settingsPath, raised))) continue;
+            if (existsSync6(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
             if (flatSettings[raised.key] !== raised.legacy) {
-              if (!options.readOnly) markRaisedDefaultDone(settingsPath, raised);
+              if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
               continue;
             }
             if (options.readOnly && raised.applyOnlyWhenSaved) continue;
@@ -1826,7 +1874,7 @@ var init_SettingsDefaultsManager = __esm({
                   hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
                   { mode: 384 }
                 );
-                markRaisedDefaultDone(settingsPath, raised);
+                markSettingsMigrationDone(settingsPath, raised.markerTag);
                 warn(
                   `[SETTINGS] Migrated ${raised.key} off the old ${raised.legacy}${raised.unit} default to ${this.DEFAULTS[raised.key]}${raised.unit}:`,
                   settingsPath
@@ -1834,8 +1882,8 @@ var init_SettingsDefaultsManager = __esm({
               } catch (error62) {
                 if (raised.applyOnlyWhenSaved) flatSettings = beforeMove;
                 const reported = `${raised.key}\0${settingsPath}`;
-                if (!raisedDefaultFailuresReported.has(reported)) {
-                  raisedDefaultFailuresReported.add(reported);
+                if (!settingsMigrationFailuresReported.has(reported)) {
+                  settingsMigrationFailuresReported.add(reported);
                   warn(
                     raised.applyOnlyWhenSaved ? `[SETTINGS] Failed to migrate ${raised.key}; keeping the saved ${raised.legacy} (reported once per process):` : `[SETTINGS] Failed to migrate ${raised.key}; using the new default in memory (reported once per process):`,
                     settingsPath,
@@ -1845,17 +1893,104 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
+          const persistedDisableVector = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_DISABLE_VECTOR_SEARCH);
+          const persistedChromaMode = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MODE);
+          const legacyDisabledVector = typeof persistedDisableVector === "string" && persistedDisableVector.trim().toLowerCase() === "true";
+          const legacyRemoteChroma = typeof persistedChromaMode === "string" && persistedChromaMode.trim().toLowerCase() === "remote";
+          const legacyChromaDisabled = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_ENABLED) === "false";
+          const explicitMeaningSetting = flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== void 0;
+          if (!explicitMeaningSetting && legacyRemoteChroma) {
+            warnRemoteChromaUnsupportedOnce(settingsPath, warn);
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_PROCESS_NICE === void 0 && flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_PROCESS_NICE: flatSettings.CLAUDE_MEM_CHROMA_PROCESS_NICE };
+          }
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO === void 0 && flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO !== void 0) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_BACKFILL_PAUSE_RATIO: flatSettings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO };
+          }
+          const persistedMaxThreads = coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_MAX_THREADS);
+          const legacyMaxThreads = typeof persistedMaxThreads === "number" && Number.isFinite(persistedMaxThreads) ? String(persistedMaxThreads) : typeof persistedMaxThreads === "string" ? persistedMaxThreads.trim() : "";
+          if (flatSettings.CLAUDE_MEM_EMBEDDING_MAX_THREADS === void 0 && legacyMaxThreads && legacyMaxThreads !== "0") {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_EMBEDDING_MAX_THREADS: legacyMaxThreads };
+          }
+          if (!explicitMeaningSetting && (legacyDisabledVector || legacyRemoteChroma)) {
+            flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+            if (!options.readOnly && !existsSync6(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+              try {
+                writeJsonFileAtomic(
+                  settingsPath,
+                  hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                  { mode: 384 }
+                );
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+              } catch (error62) {
+                warn(
+                  "[SETTINGS] Failed to save the keyword-only search setting:",
+                  settingsPath,
+                  error62 instanceof Error ? error62.message : String(error62)
+                );
+              }
+            }
+          } else if (!existsSync6(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+            if (!explicitMeaningSetting && legacyChromaDisabled) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(
+                    settingsPath,
+                    hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                    { mode: 384 }
+                  );
+                  markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                } catch (error62) {
+                  warn(
+                    "[SETTINGS] Failed to save the keyword-only search setting:",
+                    settingsPath,
+                    error62 instanceof Error ? error62.message : String(error62)
+                  );
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+            }
+          }
+          if (!existsSync6(migrationMarkerPath(settingsPath, SEARCH_DISTANCE_MIGRATION))) {
+            const legacy = flatSettings.CLAUDE_MEM_SEARCH_MAX_DISTANCE;
+            const hasCutoff = typeof legacy === "number" || typeof legacy === "string" && legacy.trim() !== "";
+            if (hasCutoff) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_MAX_DISTANCE: defaults.CLAUDE_MEM_SEARCH_MAX_DISTANCE };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(settingsPath, hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings, { mode: 384 });
+                  markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+                  warn("[SETTINGS] Reset the Chroma CLAUDE_MEM_SEARCH_MAX_DISTANCE cutoff. Set it again using cosine distance:", settingsPath);
+                } catch (error62) {
+                  const reported = `${SEARCH_DISTANCE_MIGRATION}\0${settingsPath}`;
+                  if (!settingsMigrationFailuresReported.has(reported)) {
+                    settingsMigrationFailuresReported.add(reported);
+                    warn(
+                      "[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:",
+                      settingsPath,
+                      error62 instanceof Error ? error62.message : String(error62)
+                    );
+                  }
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+            }
+          }
           const result = { ...defaults };
           for (const key of Object.keys(defaults)) {
             if (flatSettings[key] !== void 0) {
               result[key] = coercePersistedSettingValue(flatSettings[key]);
             }
           }
-          return this.finalizeSettings(result, applyEnvOverrides);
+          return finalize2(result);
         } catch (error62) {
           warn("[SETTINGS] Failed to load settings, using defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          return this.finalizeSettings(defaults, applyEnvOverrides);
+          return finalize2(defaults);
         }
       }
     };
@@ -1910,30 +2045,39 @@ function redactSensitive(input2, config2) {
     });
     return { redacted: OVERSIZE_MARKER, counts: { oversize: 1 }, oversize: true };
   }
-  const disabled = new Set(config2.disabledBuiltinPatterns ?? []);
+  const disabled = config2.disabledBuiltinPatterns && config2.disabledBuiltinPatterns.length > 0 ? new Set(config2.disabledBuiltinPatterns) : null;
   const counts = {};
   let working = input2;
-  const compiledCustom = [];
-  for (const cp of config2.customPatterns ?? []) {
-    if (!cp.name || cp.name.length === 0) {
-      warnCustomPatternOnce(`nameless\0${cp.regex}`, () => logger.warn("REDACT", "custom pattern has no name, so nothing is being redacted for it", void 0, { pattern: cp }));
-      continue;
+  const applyPatterns = (patterns) => {
+    for (let i = 0; i < patterns.length; i++) {
+      const pattern = patterns[i];
+      if (disabled?.has(pattern.name)) continue;
+      if (pattern.prefilter && !pattern.prefilter(working)) continue;
+      pattern.regex.lastIndex = 0;
+      working = working.replace(pattern.regex, () => {
+        counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
+        return `<redacted type='${pattern.name}'/>`;
+      });
     }
-    const regex = compileCustomPattern(cp.name, cp.regex);
-    if (regex) compiledCustom.push({ name: cp.name, regex });
+  };
+  if (config2.customPatterns && config2.customPatterns.length > 0) {
+    for (const cp of config2.customPatterns) {
+      if (!cp.name || cp.name.length === 0) {
+        warnCustomPatternOnce(`nameless\0${cp.regex}`, () => logger.warn("REDACT", "custom pattern has no name, so nothing is being redacted for it", void 0, { pattern: cp }));
+        continue;
+      }
+      const regex = compileCustomPattern(cp.name, cp.regex);
+      if (!regex || disabled?.has(cp.name)) continue;
+      regex.lastIndex = 0;
+      working = working.replace(regex, () => {
+        counts[cp.name] = (counts[cp.name] ?? 0) + 1;
+        return `<redacted type='${cp.name}'/>`;
+      });
+    }
   }
-  const allPatterns = [
-    ...compiledCustom,
-    ...BUILTIN_REDACTION_PATTERNS,
-    ...config2.genericEnabled ? GENERIC_REDACTION_PATTERNS : []
-  ];
-  for (const pattern of allPatterns) {
-    if (disabled.has(pattern.name)) continue;
-    pattern.regex.lastIndex = 0;
-    working = working.replace(pattern.regex, () => {
-      counts[pattern.name] = (counts[pattern.name] ?? 0) + 1;
-      return `<redacted type='${pattern.name}'/>`;
-    });
+  applyPatterns(BUILTIN_COMPILED_PATTERNS);
+  if (config2.genericEnabled) {
+    applyPatterns(GENERIC_COMPILED_PATTERNS);
   }
   if (config2.logMatches && Object.keys(counts).length > 0) {
     logger.debug("REDACT", "patterns matched", void 0, { counts });
@@ -2071,7 +2215,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, PREFILTER_COOKIE, PREFILTER_AWS_SECRET, PREFILTER_AWS_SESSION, PREFILTER_GITHUB_PAT, PREFILTER_SLACK_WEBHOOK, PREFILTER_DISCORD_WEBHOOK, PREFILTER_GENERIC_PASSWORD, PREFILTER_GENERIC_TOKEN, PREFILTER_AUTHORIZATION, PREFILTER_BEARER, PREFILTER_BASIC, REDACTION_PREFILTERS, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, BUILTIN_COMPILED_PATTERNS, GENERIC_COMPILED_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2098,6 +2242,65 @@ var init_redaction = __esm({
     ].join("|"), "gi");
     ESCAPED_WHITESPACE_OR_WORD_BOUNDARY = String.raw`(?:(?<=\\[nrt])|\b)`;
     COOKIE_VALUE_CHAR = String.raw`[^\\\n\r"'\`<]`;
+    PREFILTER_COOKIE = /cookie/i;
+    PREFILTER_AWS_SECRET = /aws_secret_access_key|secretaccesskey/i;
+    PREFILTER_AWS_SESSION = /aws_session_token|sessiontoken/i;
+    PREFILTER_GITHUB_PAT = /gh[oprsu]_|github_pat_/;
+    PREFILTER_SLACK_WEBHOOK = /hooks\.slack\.com/i;
+    PREFILTER_DISCORD_WEBHOOK = /discord(?:app)?\.com/i;
+    PREFILTER_GENERIC_PASSWORD = /passw|_pwd/i;
+    PREFILTER_GENERIC_TOKEN = /token|secret|api[_-]key/i;
+    PREFILTER_AUTHORIZATION = /authorization/i;
+    PREFILTER_BEARER = /bearer/i;
+    PREFILTER_BASIC = /basic/i;
+    REDACTION_PREFILTERS = {
+      cookie_header: (t) => PREFILTER_COOKIE.test(t),
+      url_credentials: (t) => t.includes("://") && t.includes("@"),
+      aws_access_key: (t) => t.includes("AKIA") || t.includes("ASIA"),
+      aws_secret_key: (t) => PREFILTER_AWS_SECRET.test(t),
+      aws_session_token: (t) => PREFILTER_AWS_SESSION.test(t),
+      github_pat: (t) => t.includes("_") && PREFILTER_GITHUB_PAT.test(t),
+      openai_key: (t) => t.includes("sk-"),
+      anthropic_key: (t) => t.includes("sk-ant-"),
+      slack_token: (t) => t.includes("xox") || t.includes("xapp-"),
+      jwt: (t) => t.includes("eyJ"),
+      private_key_pem: (t) => t.includes("PRIVATE KEY"),
+      stripe_key: (t) => t.includes("_live_") || t.includes("_test_") || t.includes("whsec_"),
+      google_api_key: (t) => t.includes("AIza"),
+      google_oauth_token: (t) => t.includes("ya29."),
+      gitlab_token: (t) => t.includes("glpat-") || t.includes("gldt-") || t.includes("glrt-"),
+      huggingface_token: (t) => t.includes("hf_"),
+      npm_token: (t) => t.includes("npm_"),
+      docker_pat: (t) => t.includes("dckr_pat_"),
+      linear_key: (t) => t.includes("lin_api_"),
+      notion_token: (t) => t.includes("ntn_") || t.includes("secret_"),
+      sendgrid_key: (t) => t.includes("SG."),
+      digitalocean_token: (t) => t.includes("_v1_"),
+      shopify_token: (t) => t.includes("shp") && t.includes("_"),
+      pypi_token: (t) => t.includes("pypi-AgE"),
+      databricks_token: (t) => t.includes("dapi"),
+      vault_token: (t) => t.includes("hvs.") || t.includes("hvb."),
+      nvidia_nim_key: (t) => t.includes("nvapi-"),
+      runcrate_key: (t) => t.includes("rc_live_"),
+      groq_key: (t) => t.includes("gsk_"),
+      xai_key: (t) => t.includes("xai-"),
+      perplexity_key: (t) => t.includes("pplx-"),
+      supabase_token: (t) => t.includes("sbp_"),
+      sentry_token: (t) => t.includes("sntry"),
+      grafana_token: (t) => t.includes("glsa_") || t.includes("glc_"),
+      postman_key: (t) => t.includes("PMAK-"),
+      pulumi_token: (t) => t.includes("pul-"),
+      doppler_token: (t) => t.includes("dp.pt."),
+      heroku_key: (t) => t.includes("HRKU-AA"),
+      atlassian_token: (t) => t.includes("ATATT3"),
+      slack_webhook: (t) => PREFILTER_SLACK_WEBHOOK.test(t),
+      discord_webhook: (t) => PREFILTER_DISCORD_WEBHOOK.test(t),
+      claude_mem_key: (t) => t.includes("cmem_") || t.includes("cm_pro_"),
+      generic_password: (t) => PREFILTER_GENERIC_PASSWORD.test(t),
+      generic_token: (t) => PREFILTER_GENERIC_TOKEN.test(t),
+      bearer_token: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BEARER.test(t),
+      basic_auth: (t) => PREFILTER_AUTHORIZATION.test(t) && PREFILTER_BASIC.test(t)
+    };
     BUILTIN_REDACTION_PATTERNS = [
       // A `Cookie`/`Set-Cookie` header value is a session credential whatever the
       // cookie is named (`Cookie: sessionid=...`, `set-cookie: sid=...`), as printed
@@ -2273,6 +2476,14 @@ var init_redaction = __esm({
       // can decode, as in `curl -H "Authorization: Basic dXNlcjpodW50ZXIy"`.
       { name: "basic_auth", regex: genericBuiltinRegex(`(?<=\\bAuthorization${OPTIONAL_QUOTE}${BOUNDED_SPACE}:${BOUNDED_SPACE}${OPTIONAL_QUOTE}Basic${BOUNDED_SPACE})`) }
     ];
+    BUILTIN_COMPILED_PATTERNS = BUILTIN_REDACTION_PATTERNS.map((pattern) => ({
+      ...pattern,
+      prefilter: REDACTION_PREFILTERS[pattern.name]
+    }));
+    GENERIC_COMPILED_PATTERNS = GENERIC_REDACTION_PATTERNS.map((pattern) => ({
+      ...pattern,
+      prefilter: REDACTION_PREFILTERS[pattern.name]
+    }));
     MAX_INPUT_CHARS = 1024 * 1024;
     OVERSIZE_MARKER = "<redacted type='oversize'/>";
     customPatternCache = /* @__PURE__ */ new Map();
@@ -2585,17 +2796,17 @@ function parse(value) {
   }
 }
 function urlsIn(value, found = []) {
-  const pending = [value];
+  const pending2 = [value];
   const visited = /* @__PURE__ */ new WeakSet();
-  while (pending.length) {
-    const item = pending.pop();
+  while (pending2.length) {
+    const item = pending2.pop();
     if (typeof item === "string") {
       const url3 = safeWebUrl(item);
       if (url3) found.push(url3);
     } else if (item && typeof item === "object" && !visited.has(item)) {
       visited.add(item);
       const children = Array.isArray(item) ? item : Object.entries(item).filter(([key, child]) => /url$/i.test(key) || typeof child === "object").map(([, child]) => child);
-      for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
+      for (let index = children.length - 1; index >= 0; index--) pending2.push(children[index]);
     }
   }
   return found;
@@ -3107,6 +3318,22 @@ var init_work_product = __esm({
   }
 });
 
+// src/shared/project-path.ts
+var init_project_path = __esm({
+  "src/shared/project-path.ts"() {
+    "use strict";
+  }
+});
+
+// src/shared/git-probe-timeout.ts
+var GIT_PROBE_TIMEOUT_MS;
+var init_git_probe_timeout = __esm({
+  "src/shared/git-probe-timeout.ts"() {
+    "use strict";
+    GIT_PROBE_TIMEOUT_MS = 5e3;
+  }
+});
+
 // src/utils/worktree.ts
 import { existsSync as existsSync9, statSync as statSync4, readFileSync as readFileSync7 } from "fs";
 import path from "path";
@@ -3195,22 +3422,48 @@ var init_worktree = __esm({
 });
 
 // src/utils/project-filter.ts
-import { basename as basename5 } from "path";
+import { realpathSync as realpathSync2 } from "fs";
+import { basename as basename5, isAbsolute as isAbsolute2 } from "path";
+function expandPattern(pattern) {
+  return expandHome(pattern.replace(/\\/g, "/")).replace(/\\/g, "/");
+}
+function realpathOrSelf(path4) {
+  try {
+    return realpathSync2(path4).replace(/\\/g, "/");
+  } catch {
+    return path4;
+  }
+}
+function resolvePatternSymlinks(pattern) {
+  const wildcardIndex = pattern.search(/[*?]/);
+  const prefixEnd = wildcardIndex === -1 ? pattern.length : Math.max(0, pattern.lastIndexOf("/", wildcardIndex));
+  const prefix = pattern.slice(0, prefixEnd);
+  if (!isAbsolute2(prefix)) return pattern;
+  const resolvedPrefix = realpathOrSelf(prefix);
+  return /[*?]/.test(resolvedPrefix) ? pattern : `${resolvedPrefix}${pattern.slice(prefixEnd)}`;
+}
 function globToRegex(pattern) {
-  let expanded = expandHome(pattern.replace(/\\/g, "/"));
-  expanded = expanded.replace(/\\/g, "/");
+  const expanded = expandPattern(pattern);
   let regex = expanded.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   regex = regex.replace(/(^|\/)\*\*(?=\/)/g, "$1<<<GLOBSTAR_DIR>>>").replace(/\*\*/g, "<<<GLOBSTAR>>>").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/<<<GLOBSTAR>>>/g, ".*").replace(/<<<GLOBSTAR_DIR>>>\//g, "(?:.*/)?");
   return new RegExp(`^${regex}$`, "su");
 }
-function matchesGlobPattern(rawPattern, normalizedPath, pathBasename) {
-  const pattern = rawPattern.replace(/[\\/]+$/, "") || rawPattern;
+function matchesPattern(pattern, normalizedPath, pathBasename) {
   const regex = globToRegex(pattern);
   if (regex.test(normalizedPath) || regex.test(pathBasename)) return true;
   if (pattern.replace(/\\/g, "/").endsWith("/**")) {
     return globToRegex(pattern.slice(0, -3)).test(normalizedPath.replace(/\/+$/, ""));
   }
   return false;
+}
+function matchesGlobPattern(rawPattern, normalizedPath, pathBasename) {
+  const pattern = rawPattern.replace(/[\\/]+$/, "") || rawPattern;
+  if (matchesPattern(pattern, normalizedPath, pathBasename)) return true;
+  const expandedPattern = expandPattern(pattern);
+  const symlinkPattern = resolvePatternSymlinks(expandedPattern);
+  const symlinkPath = isAbsolute2(normalizedPath) ? realpathOrSelf(normalizedPath) : normalizedPath;
+  if (symlinkPattern === expandedPattern && symlinkPath === normalizedPath) return false;
+  return matchesPattern(symlinkPattern, symlinkPath, basename5(symlinkPath));
 }
 function matchesAnyGlob(folderPath, patterns) {
   if (!patterns.length) return false;
@@ -3239,7 +3492,7 @@ var init_project_filter = __esm({
 });
 
 // src/utils/project-environments.ts
-import { realpathSync as realpathSync2 } from "fs";
+import { realpathSync as realpathSync3 } from "fs";
 function parseProjectEnvironments(raw) {
   let value = raw;
   if (typeof value === "string") {
@@ -3279,16 +3532,16 @@ function parseProjectEnvironments(raw) {
   }
   return environments;
 }
-function realpathOrSelf(dir) {
+function realpathOrSelf2(dir) {
   try {
-    return realpathSync2(dir);
+    return realpathSync3(dir);
   } catch {
     return dir;
   }
 }
 function matchProjectEnvironment(dir, environments) {
   if (environments.length === 0) return null;
-  const candidates = [.../* @__PURE__ */ new Set([dir, realpathOrSelf(dir)])].flatMap((candidate) => [candidate, `${candidate.replace(/[\\/]+$/, "")}/`]);
+  const candidates = [.../* @__PURE__ */ new Set([dir, realpathOrSelf2(dir)])].flatMap((candidate) => [candidate, `${candidate.replace(/[\\/]+$/, "")}/`]);
   for (const environment of environments) {
     if (candidates.some((candidate) => matchesAnyGlob(candidate, environment.patterns))) {
       return environment;
@@ -3306,17 +3559,35 @@ var init_project_environments = __esm({
 
 // src/utils/project-name.ts
 import path2 from "path";
-import { existsSync as existsSync10, realpathSync as realpathSync3, statSync as statSync5 } from "fs";
+import { existsSync as existsSync10, realpathSync as realpathSync4, statSync as statSync5 } from "fs";
 import { homedir as homedir7, tmpdir } from "os";
 import { execFileSync } from "child_process";
-function findGitRepoRoot(dir) {
+function projectGit(dir, args) {
+  const retryAt = gitTimeouts.get(dir);
+  if (retryAt !== void 0 && retryAt > Date.now()) return null;
+  gitTimeouts.delete(dir);
   try {
-    const root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+    return execFileSync("git", args, {
       cwd: dir,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true
-    }).replace(/\n$/, "");
+      windowsHide: true,
+      timeout: GIT_PROBE_TIMEOUT_MS,
+      killSignal: "SIGKILL"
+    });
+  } catch (error62) {
+    if (error62.code === "ETIMEDOUT") {
+      if (gitTimeouts.size >= MAX_GIT_TIMEOUT_ENTRIES) gitTimeouts.delete(gitTimeouts.keys().next().value);
+      gitTimeouts.set(dir, Date.now() + GIT_TIMEOUT_FALLBACK_MS);
+      logger.warn("PROJECT_NAME", "Git project lookup timed out. Using the path fallback for 30 seconds.");
+      return null;
+    }
+    throw error62;
+  }
+}
+function findGitRepoRoot(dir) {
+  try {
+    const root = projectGit(dir, ["rev-parse", "--show-toplevel"])?.replace(/\n$/, "");
     return root || null;
   } catch (error62) {
     const err = error62 instanceof Error ? error62 : new Error(String(error62));
@@ -3324,9 +3595,9 @@ function findGitRepoRoot(dir) {
     return null;
   }
 }
-function realpathOrSelf2(dir) {
+function realpathOrSelf3(dir) {
   try {
-    return realpathSync3(dir);
+    return realpathSync4(dir);
   } catch {
     return dir;
   }
@@ -3338,13 +3609,13 @@ function isWithin(child, parent) {
 function markerWalkStops() {
   return [homedir7(), tmpdir(), CLAUDE_CONFIG_DIR].flatMap((dir) => {
     const resolved = path2.resolve(dir);
-    return [resolved, realpathOrSelf2(resolved)];
+    return [resolved, realpathOrSelf3(resolved)];
   });
 }
 function findMarkerProjectRoot(dir) {
   const stops = markerWalkStops();
   let current = path2.resolve(dir);
-  const configDirs = [path2.resolve(CLAUDE_CONFIG_DIR), realpathOrSelf2(path2.resolve(CLAUDE_CONFIG_DIR))];
+  const configDirs = [path2.resolve(CLAUDE_CONFIG_DIR), realpathOrSelf3(path2.resolve(CLAUDE_CONFIG_DIR))];
   if (configDirs.some((configDir) => isWithin(current, configDir))) {
     return null;
   }
@@ -3428,12 +3699,7 @@ function parseOriginUrlToSlug(url3) {
 }
 function deriveSlugFromRemote(repoRoot) {
   try {
-    const url3 = execFileSync("git", ["remote", "get-url", "origin"], {
-      cwd: repoRoot,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true
-    }).trim();
+    const url3 = projectGit(repoRoot, ["remote", "get-url", "origin"])?.trim() ?? "";
     return parseOriginUrlToSlug(url3);
   } catch (error62) {
     const err = error62 instanceof Error ? error62 : new Error(String(error62));
@@ -3444,7 +3710,8 @@ function deriveSlugFromRemote(repoRoot) {
 function gitRemoteProjectSlug(repoRoot) {
   if (!useGitRemoteProjectNames()) return null;
   if (!remoteSlugByRepoRoot.has(repoRoot)) {
-    remoteSlugByRepoRoot.set(repoRoot, deriveSlugFromRemote(repoRoot));
+    const slug = deriveSlugFromRemote(repoRoot);
+    if (!gitTimeouts.has(repoRoot)) remoteSlugByRepoRoot.set(repoRoot, slug);
   }
   return remoteSlugByRepoRoot.get(repoRoot) ?? null;
 }
@@ -3544,17 +3811,22 @@ function getPathProjectContext(cwd, expandedCwd, repoRoot) {
   }
   return { primary: cwdProjectName, parent: null, isWorktree: false, isSubmodule: false, allProjects: [cwdProjectName], keySource: "path" };
 }
-var UNKNOWN_PROJECT_NAME, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteSlugByRepoRoot;
+var UNKNOWN_PROJECT_NAME, GIT_TIMEOUT_FALLBACK_MS, MAX_GIT_TIMEOUT_ENTRIES, gitTimeouts, PROJECT_ROOT_MARKERS, MAX_MARKER_WALK_DEPTH, PROJECT_NAME_SOURCE_SETTING, identitySettingsCache, PROJECT_ENVIRONMENTS_SETTING, environmentsCache, remoteSlugByRepoRoot;
 var init_project_name = __esm({
   "src/utils/project-name.ts"() {
     "use strict";
+    init_project_path();
     init_expand_home();
+    init_git_probe_timeout();
     init_paths();
     init_SettingsDefaultsManager();
     init_logger();
     init_worktree();
     init_project_environments();
     UNKNOWN_PROJECT_NAME = "unknown-project";
+    GIT_TIMEOUT_FALLBACK_MS = 3e4;
+    MAX_GIT_TIMEOUT_ENTRIES = 128;
+    gitTimeouts = /* @__PURE__ */ new Map();
     PROJECT_ROOT_MARKERS = [".claude-mem-project", ".claude-mem.json"];
     MAX_MARKER_WALK_DEPTH = 64;
     PROJECT_NAME_SOURCE_SETTING = "CLAUDE_MEM_PROJECT_NAME_SOURCE";
@@ -3566,7 +3838,7 @@ var init_project_name = __esm({
 });
 
 // src/services/work-view/session-project.mjs
-import { existsSync as existsSync11, realpathSync as realpathSync4 } from "node:fs";
+import { existsSync as existsSync11, realpathSync as realpathSync5 } from "node:fs";
 import { homedir as homedir8, tmpdir as tmpdir2 } from "node:os";
 import { basename as basename6, dirname as dirname5, join as join9, resolve as resolve3, sep as sep2 } from "node:path";
 function projectRoot(project, gitRemoteNames = useGitRemoteProjectNames()) {
@@ -3708,20 +3980,20 @@ function withDerivedProjects(database, sessions) {
   if (!derived2.size) return sessions;
   return sessions.map((session) => derived2.has(session.id) ? { ...session, project: derived2.get(session.id), storedProject: session.project } : session);
 }
-var NO_PROJECT, realpathOrSelf3, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, CODEX_SCRATCH, PATH_START, AGENT_HOMES, isAgentHome, isAbsoluteOn, checkoutForPath, derivedCache, TOOL_SAMPLE;
+var NO_PROJECT, realpathOrSelf4, TEMP_FOLDERS, HOME, TEMP_PROJECT_NAMES, CODEX_SCRATCH, PATH_START, AGENT_HOMES, isAgentHome, isAbsoluteOn, checkoutForPath, derivedCache, TOOL_SAMPLE;
 var init_session_project = __esm({
   "src/services/work-view/session-project.mjs"() {
     "use strict";
     init_project_name();
     NO_PROJECT = "";
-    realpathOrSelf3 = (path4) => {
+    realpathOrSelf4 = (path4) => {
       try {
-        return realpathSync4(path4);
+        return realpathSync5(path4);
       } catch {
         return path4;
       }
     };
-    TEMP_FOLDERS = [.../* @__PURE__ */ new Set([resolve3(tmpdir2()), realpathOrSelf3(resolve3(tmpdir2())), "/tmp", "/private/tmp"])];
+    TEMP_FOLDERS = [.../* @__PURE__ */ new Set([resolve3(tmpdir2()), realpathOrSelf4(resolve3(tmpdir2())), "/tmp", "/private/tmp"])];
     HOME = homedir8();
     TEMP_PROJECT_NAMES = new Set(TEMP_FOLDERS.map((folder) => basename6(folder)).filter((name) => name && name !== "tmp"));
     CODEX_SCRATCH = /[/\\]Documents[/\\]Codex[/\\]\d{4}-\d{2}-\d{2}(?:[/\\]|$)/;
@@ -3791,8 +4063,8 @@ function humanRequestTitle(original) {
   const line = `${first}${nextQuotedLine}`.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1").replace(/^#{1,6}\s*/, "").replace(/\s+/g, " ").trim();
   const clause = line.split(/(?<=[.!?])\s|;\s/)[0];
   if (clause.length <= 100) return clause;
-  const cut = clause.slice(0, 99), boundary = cut.lastIndexOf(" ");
-  return `${cut.slice(0, boundary > 60 ? boundary : 99).trimEnd()}\u2026`;
+  const cut = clause.slice(0, 99), boundary2 = cut.lastIndexOf(" ");
+  return `${cut.slice(0, boundary2 > 60 ? boundary2 : 99).trimEnd()}\u2026`;
 }
 function placeholderTitleFromAsk(askText) {
   const ask = requestText(askText ?? null, FOCUS_ASK_CHARS);
@@ -4725,8 +4997,177 @@ var init_shared_file_hooks = __esm({
   }
 });
 
+// src/services/work-view/rule-files.mjs
+function filePatterns(when) {
+  const match = /^files\s*[:：](.*)$/is.exec(when.trim());
+  if (!match) return null;
+  const patterns = match[1].split(/[,，]/).map((part) => part.trim().replaceAll("\\", "/").replace(/^\.\//, ""));
+  if (patterns.length > 12 || patterns.some(
+    (pattern) => !pattern || pattern.length > 300 || /[:\r\n\0\[\]{}]/.test(pattern) || pattern.split("/").some((part) => !part || part === "." || part === ".." || part.includes("**") && part !== "**")
+  )) return [];
+  return [...new Set(patterns)].sort();
+}
+function ruleActionKey(rule) {
+  return rule.then.trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
+}
+var init_rule_files = __esm({
+  "src/services/work-view/rule-files.mjs"() {
+    "use strict";
+  }
+});
+
 // src/services/work-view/my-rules.mjs
 import { createHash as createHash5 } from "node:crypto";
+function ruleFeatureWeights(raw) {
+  const normalized = text3(raw).toLowerCase();
+  const weights = /* @__PURE__ */ new Map();
+  const add = (key, weight) => weights.set(key, Math.max(weights.get(key) ?? 0, weight));
+  for (const match of normalized.matchAll(CJK_RUN_RE)) {
+    const run = match[0];
+    for (let index = 0; index < run.length; index++) {
+      const ch = run[index];
+      if (!CJK_STOP_CHARS.has(ch)) add(`c1:${ch}`, 0.35);
+      if (index + 1 < run.length) {
+        const bg = run.slice(index, index + 2);
+        add(`c2:${bg}`, 1);
+      }
+    }
+  }
+  for (const match of normalized.matchAll(LATIN_WORD_RE)) {
+    const word = match[0];
+    if (word.length < 2 || LATIN_STOP_WORDS.has(word)) continue;
+    add(`w:${word}`, 1);
+    if (word.length >= 5) {
+      for (let index = 0; index <= word.length - 3; index++) add(`l3:${word.slice(index, index + 3)}`, 0.3);
+    }
+  }
+  let sum = 0;
+  for (const weight of weights.values()) sum += weight;
+  return { weights, sum };
+}
+function weightedFeatureSimilarity({ weights: aWeights, sum: sumA }, { weights: bWeights, sum: sumB }) {
+  let overlap = 0;
+  if (!sumA || !sumB) return 0;
+  const [smaller, larger] = aWeights.size <= bWeights.size ? [aWeights, bWeights] : [bWeights, aWeights];
+  for (const [key, weight] of smaller) {
+    const other = larger.get(key);
+    if (other) overlap += Math.min(weight, other);
+  }
+  if (!overlap) return 0;
+  const dice = 2 * overlap / (sumA + sumB);
+  const containment = overlap / Math.min(sumA, sumB);
+  const lenRatio = Math.min(sumA, sumB) / Math.max(sumA, sumB);
+  return lenRatio >= 0.45 ? 0.55 * dice + 0.45 * containment : dice;
+}
+function ruleTextSimilarity(a, b) {
+  const aThen = typeof a === "string" ? text3(a) : text3(a?.then);
+  const bThen = typeof b === "string" ? text3(b) : text3(b?.then);
+  const aFull = typeof a === "string" ? aThen : [text3(a?.when), aThen].filter(Boolean).join(" ");
+  const bFull = typeof b === "string" ? bThen : [text3(b?.when), bThen].filter(Boolean).join(" ");
+  if (!aFull || !bFull) return 0;
+  if (aFull.toLowerCase() === bFull.toLowerCase() || aThen && aThen.toLowerCase() === bThen.toLowerCase()) return 1;
+  const fullScore = weightedFeatureSimilarity(ruleFeatureWeights(aFull), ruleFeatureWeights(bFull));
+  const thenScore = aThen && bThen && (aFull !== aThen || bFull !== bThen) ? weightedFeatureSimilarity(ruleFeatureWeights(aThen), ruleFeatureWeights(bThen)) * 0.96 : 0;
+  return Math.min(1, Math.max(fullScore, thenScore));
+}
+function boundary(rule) {
+  const patterns = filePatterns(text3(rule.when));
+  return JSON.stringify([
+    rule.scopeTier,
+    rule.scopeTier === "everywhere" ? "" : text3(rule.scopeName),
+    patterns ?? text3(rule.when)
+  ]);
+}
+function sameRuleScope(a, b) {
+  return boundary(a) === boundary(b);
+}
+function constraints(raw) {
+  const value = raw.normalize("NFKC").toLowerCase();
+  const negative = value.match(/不要|不得|不许|禁止|不能|不准|切勿|避免|无需|不必|别|不|勿|严禁|\b(?:no|not|never|without|avoid|forbid|skip)\b|n['’]t/g) ?? [];
+  const direction = value.match(/启用|禁用|关闭|开启|允许|拒绝|删除|保留|增加|减少|\b(?:enable|disable|allow|deny|remove|keep|delete|before|after|increase|decrease)\b/g) ?? [];
+  const numbers = (value.match(quantity) ?? []).map((n) => countWords.get(n) ?? n);
+  const names = raw.match(/[\w.-]+(?:\/[\w.-]+)+|[\w-]+\.[a-zA-Z]+|\b[A-Z][A-Z0-9_]{1,}\b/g) ?? [];
+  return { negative, direction, numbers, names };
+}
+function ruleMergePair(left, right) {
+  return [left, right].map((rule) => ruleIdForPreference(rule.then, rule)).sort().join(":");
+}
+function actionFacts(action) {
+  const { negative, direction, numbers, names } = constraints(action);
+  return {
+    negative: negative.length > 0,
+    startsNegative: startsNegative.test(action),
+    limits: JSON.stringify([numbers, names]),
+    all: JSON.stringify([negative, direction, numbers, names]),
+    sides: opposites.map(([up, down]) => [up.test(action), down.test(action)])
+  };
+}
+function conflictingActions(left, right, semantic, close) {
+  if (left.sides.some(([up, down], i) => up && right.sides[i][1] || down && right.sides[i][0])) return true;
+  if (left.limits !== right.limits) return true;
+  if (semantic) return left.negative !== right.negative;
+  if (close) return left.all !== right.all;
+  return left.negative !== right.negative && (left.startsNegative || right.startsNegative);
+}
+function comparableScore(left, right) {
+  if (!sameRuleScope(left, right) || actionFacts(left.then).all !== actionFacts(right.then).all) return 0;
+  return ruleTextSimilarity(left.then, right.then);
+}
+function ruleWordingKey(rule) {
+  return JSON.stringify([boundary(rule), ruleActionKey(rule)]);
+}
+function combinedCount(rules) {
+  const seen = /* @__PURE__ */ new Set();
+  let count2 = 0;
+  for (const rule of rules) {
+    const keys = new Set(rule.quotes.map((item) => quoteKey(item.quote)).filter(Boolean));
+    const overlap = [...keys].filter((key) => seen.has(key)).length;
+    const n = Math.max(1, rule.timesSeen || 1);
+    count2 = keys.size && overlap === keys.size ? Math.max(count2, n) : count2 + Math.max(0, n - overlap);
+    for (const key of keys) seen.add(key);
+  }
+  return count2;
+}
+function mergeQuotes(lists) {
+  const byKey = /* @__PURE__ */ new Map();
+  for (const list2 of lists) {
+    for (const quote2 of list2 ?? []) {
+      const cleaned = text3(quote2?.quote);
+      if (!cleaned) continue;
+      const key = quoteKey(cleaned);
+      const existing = byKey.get(key);
+      const ts = Date.parse(quote2.at ?? "");
+      const existingTs = Date.parse(existing?.at ?? "");
+      if (!existing || Number.isFinite(ts) && (!Number.isFinite(existingTs) || ts > existingTs)) {
+        byKey.set(key, { at: quote2.at ?? null, quote: shortQuote(cleaned), kind: quote2.kind ?? "directive" });
+      }
+    }
+  }
+  const all = [...byKey.values()].sort((a, b) => (Date.parse(b.at ?? "") || 0) - (Date.parse(a.at ?? "") || 0));
+  return { quotes: all.slice(0, MAX_QUOTES), total: all.length };
+}
+function maxLatestAt(values2) {
+  const parsed = values2.map((value) => Date.parse(value ?? "")).filter(Number.isFinite);
+  return parsed.length ? new Date(Math.max(...parsed)).toISOString() : null;
+}
+function foldIntoRule(target, incoming) {
+  const merged = mergeQuotes([target.quotes, incoming.quotes]);
+  const totalQuotes = Math.max(merged.total, target.quotesTotal ?? 0, incoming.quotesTotal ?? 0);
+  const latestAt = maxLatestAt([target.latestAt, incoming.latestAt]);
+  return {
+    ...target,
+    timesSeen: combinedCount([target, incoming]),
+    latestAt: latestAt ?? target.latestAt,
+    quotes: merged.quotes,
+    quotesTotal: totalQuotes,
+    quotesOmitted: Math.max(0, totalQuotes - merged.quotes.length)
+  };
+}
+function ruleIdForPreference(preference2, scope = {}) {
+  const { scopeTier = "everywhere", scopeName = "", when = "" } = scope;
+  const key = scopeTier === "everywhere" && !text3(when) ? String(preference2) : JSON.stringify([preference2, boundary({ scopeTier, scopeName, when })]);
+  return `pref_${createHash5("sha256").update(key).digest("hex").slice(0, 12)}`;
+}
 function parseQuoteLines(value, kind) {
   if (typeof value !== "string") return [];
   return value.split("\n").flatMap((line) => {
@@ -4737,14 +5178,24 @@ function parseQuoteLines(value, kind) {
 }
 function suggestionsFromStory(story) {
   const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
-  return preferences.filter((preference2) => text3(preference2?.preference)).map((preference2) => {
-    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text3(quote2?.quote));
-    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind }));
+  return preferences.filter((preference2) => {
+    if (!text3(preference2?.preference)) return false;
+    if (preference2.scopeTier === void 0) return true;
+    const tier = preference2.scopeTier;
+    if (!RULE_SCOPE_TIERS.includes(tier) || tier !== "everywhere" && !text3(preference2.scopeName)) return false;
+    const patterns = filePatterns(text3(preference2.when));
+    return !patterns || tier === "project" && patterns.length > 0;
+  }).map((preference2) => {
+    const ruleId = ruleIdForPreference(preference2.preference, preference2);
+    const originalQuotes = (Array.isArray(preference2.quotes) ? preference2.quotes : []).filter((quote2) => text3(quote2?.quote));
+    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind ?? "directive" }));
     const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
+    const scopeTier = RULE_SCOPE_TIERS.includes(preference2.scopeTier) ? preference2.scopeTier : "everywhere";
+    const scopeName = scopeTier === "everywhere" ? "Everywhere" : text3(preference2.scopeName) || "Everywhere";
     return {
-      ruleId: ruleIdForPreference(preference2.preference),
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
+      ruleId,
+      scopeTier,
+      scopeName,
       // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
       // would need a model call, which this view never makes; owner-goals' rules already carry their own.
       when: text3(preference2.when),
@@ -4762,13 +5213,35 @@ function suggestionsFromStory(story) {
     };
   });
 }
-function buildRules(state, ledger) {
-  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
+function buildRules(state, ledger, { includeHints = true } = {}) {
+  const storySuggestions = suggestionsFromStory(ledger?.story);
+  const rules = /* @__PURE__ */ new Map();
   const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
   const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
+  const savedById = new Map(ruleTasks.map(({ fields }) => [fields.rule_id, fields]));
+  for (const rule of storySuggestions) {
+    const legacyId = ruleIdForPreference(rule.then);
+    const saved = savedById.get(legacyId);
+    if (saved) {
+      const same = sameRuleScope(rule, {
+        scopeTier: saved.scope_tier ?? "everywhere",
+        scopeName: saved.scope_name,
+        when: saved.when
+      });
+      if (!same && saved.then === rule.then && (saved.scope_tier ?? "everywhere") === "everywhere" && !text3(saved.when)) continue;
+      if (same && !savedById.has(rule.ruleId)) rule.ruleId = legacyId;
+      else if (!same && saved.status === "dismissed" && rule.ruleId === legacyId && saved.then === rule.then) {
+        rule.ruleId = ruleIdForPreference(JSON.stringify([rule.then, boundary(rule)]));
+      }
+    }
+    const existing = rules.get(rule.ruleId);
+    rules.set(rule.ruleId, existing ? foldIntoRule(existing, rule) : rule);
+  }
+  const savedRuleIds = /* @__PURE__ */ new Set();
   for (const task of ruleTasks) {
     const fields = task.fields;
     const ruleId = text3(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
+    savedRuleIds.add(ruleId);
     const base = rules.get(ruleId) ?? {
       ruleId,
       scopeTier: "everywhere",
@@ -4809,7 +5282,59 @@ function buildRules(state, ledger) {
       savedAt: task.updatedAt
     });
   }
+  const representatives = /* @__PURE__ */ new Map();
+  const rejected = [];
+  const closeToRejected = [];
+  for (const rule of rules.values()) {
+    if (!rule.then) continue;
+    if (rule.status === "on" || rule.status === "off") representatives.set(ruleWordingKey(rule), rule.ruleId);
+    if (rule.status === "dismissed" && rule.setBy !== "owner") rejected.push(rule);
+  }
+  for (const [id, rule] of rules) {
+    if (savedRuleIds.has(id) || rule.status !== "suggested") continue;
+    const near = rejected.find((other) => comparableScore(rule, other) >= AUTO_SUPPRESS_DISMISSED_SIMILARITY);
+    if (near) {
+      closeToRejected.push({ ruleId: id, when: rule.when, then: rule.then, rejectedRuleId: near.ruleId, rejectedThen: near.then });
+      rules.delete(id);
+      continue;
+    }
+    const key = ruleWordingKey(rule);
+    const prior = representatives.get(key);
+    if (prior) {
+      rules.set(prior, foldIntoRule(rules.get(prior), rule));
+      rules.delete(id);
+    } else representatives.set(key, id);
+  }
   const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
+  const comparePool = shown.filter((rule) => rule.status === "on" || rule.status === "off" || rule.status === "suggested");
+  const similarById = /* @__PURE__ */ new Map();
+  const semanticPairs = new Set(includeHints && Array.isArray(ledger?.story?.ruleMergePairs) ? ledger.story.ruleMergePairs : []);
+  const fingerprints = semanticPairs.size ? comparePool.map((rule) => ruleIdForPreference(rule.then, rule)) : [];
+  const boundaries = includeHints ? comparePool.map(boundary) : [];
+  const features = includeHints ? comparePool.map((rule) => ruleFeatureWeights(rule.then)) : [];
+  const facts = includeHints ? comparePool.map((rule) => actionFacts(rule.then)) : [];
+  for (let i = 0; includeHints && i < comparePool.length; i++) {
+    const left = comparePool[i];
+    for (let j = i + 1; j < comparePool.length; j++) {
+      const right = comparePool[j];
+      if (boundaries[i] !== boundaries[j]) continue;
+      const semantic = semanticPairs.size > 0 && semanticPairs.has([fingerprints[i], fingerprints[j]].sort().join(":"));
+      const score = left.then.toLowerCase() === right.then.toLowerCase() ? 1 : weightedFeatureSimilarity(features[i], features[j]);
+      if (!semantic && score < SIMILAR_HINT_MIN_SIMILARITY) continue;
+      if (conflictingActions(facts[i], facts[j], semantic, score >= CLOSE_WORDING_SIMILARITY)) continue;
+      const rounded = Math.round(score * 100) / 100;
+      const pushHint = (ownerId, other) => {
+        const list2 = similarById.get(ownerId) ?? [];
+        list2.push({ ruleId: other.ruleId, score: rounded, ...semantic ? { semantic: true } : {}, status: other.status, when: other.when, then: other.then });
+        similarById.set(ownerId, list2);
+      };
+      pushHint(left.ruleId, right);
+      pushHint(right.ruleId, left);
+    }
+  }
+  for (const list2 of similarById.values()) {
+    list2.sort((a, b) => Number(a.status !== "on") - Number(b.status !== "on") || Number(!!b.semantic) - Number(!!a.semantic) || b.score - a.score);
+  }
   const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
   for (const rule of shown) {
     const id = ruleScopeId(rule.scopeTier, rule.scopeName);
@@ -4817,20 +5342,31 @@ function buildRules(state, ledger) {
   }
   const story = ledger?.story ?? null;
   return {
-    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
+    rules: shown.map((rule) => {
+      const similarTo = similarById.get(rule.ruleId)?.slice(0, MAX_SIMILAR_HINTS);
+      return {
+        ...rule,
+        // Fingerprint the source before adding hints or local display metadata.
+        mergeVersion: createHash5("sha256").update(JSON.stringify(rule)).digest("hex"),
+        scopeId: ruleScopeId(rule.scopeTier, rule.scopeName),
+        ...similarTo?.length ? { similarTo } : {}
+      };
+    }),
     ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
     rulesLearning: story ? {
       preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
       newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
       reviewsRead: Object.keys(ledger.progress ?? {}).length,
-      writtenAt: story.writtenAt ?? null
+      writtenAt: story.writtenAt ?? null,
+      closeToRejected
     } : null
   };
 }
-var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, isMyRulesList, ruleIdForPreference, text3, count, quoteCount, shortQuote, ruleScopeId;
+var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, CLOSE_WORDING_SIMILARITY, AUTO_SUPPRESS_DISMISSED_SIMILARITY, SIMILAR_HINT_MIN_SIMILARITY, MAX_SIMILAR_HINTS, CJK_RUN_RE, LATIN_WORD_RE, CJK_STOP_CHARS, LATIN_STOP_WORDS, countWords, quantity, opposites, startsNegative, quoteKey, isMyRulesList, text3, count, quoteCount, shortQuote, ruleScopeId;
 var init_my_rules = __esm({
   "src/services/work-view/my-rules.mjs"() {
     "use strict";
+    init_rule_files();
     MY_RULES_LIST = "my-rules";
     RULE_TASK_PREFIX = "Rule: ";
     RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
@@ -4838,8 +5374,49 @@ var init_my_rules = __esm({
     SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
     MAX_QUOTES = 3;
     MAX_QUOTE_CHARS = 200;
+    CLOSE_WORDING_SIMILARITY = 0.78;
+    AUTO_SUPPRESS_DISMISSED_SIMILARITY = 0.9;
+    SIMILAR_HINT_MIN_SIMILARITY = 0.36;
+    MAX_SIMILAR_HINTS = 3;
+    CJK_RUN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g;
+    LATIN_WORD_RE = /[a-z0-9]+/g;
+    CJK_STOP_CHARS = /* @__PURE__ */ new Set([..."\u7684\u4E86\u662F\u5728\u548C\u4E0E\u53CA\u8981\u4E0D\u628A\u7ED9\u7528\u6309\u53EA\u5148\u518D\u4ECE\u5BF9\u4E3A\u5230\u4E5F\u90FD\u6709\u5C31\u8FD9\u90A3\u4F1A\u8BA9\u65F6\u4E2D\u91CC\u4E0A\u4E0B\u6765\u53BB\u5E76\u6216\u800C\u88AB\u5C06\u5F88\u66F4\u6700"]);
+    LATIN_STOP_WORDS = /* @__PURE__ */ new Set(["the", "a", "an", "to", "of", "in", "on", "for", "with", "by", "is", "are", "be", "it", "this", "that", "when", "then", "and", "or", "not", "do", "always", "never", "use", "make"]);
+    countWords = /* @__PURE__ */ new Map([
+      ["once", "1"],
+      ["twice", "2"],
+      ["one", "1"],
+      ["two", "2"],
+      ["three", "3"],
+      ["four", "4"],
+      ["five", "5"],
+      ["six", "6"],
+      ["seven", "7"],
+      ["eight", "8"],
+      ["nine", "9"],
+      ["ten", "10"],
+      ["\u4E00", "1"],
+      ["\u4E24", "2"],
+      ["\u4E8C", "2"],
+      ["\u4E09", "3"],
+      ["\u56DB", "4"],
+      ["\u4E94", "5"],
+      ["\u516D", "6"],
+      ["\u4E03", "7"],
+      ["\u516B", "8"],
+      ["\u4E5D", "9"],
+      ["\u5341", "10"]
+    ]);
+    quantity = /\d+(?:\.\d+)?%?|\b(?:once|twice)\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)(?=\s+(?:times?|attempts?|retries|seconds?|minutes?|hours?|days?|steps?|lines?)\b)|(?<!哪|每|这|那|第)[一两二三四五六七八九十](?=次|遍|轮|步|行|秒|分钟|小时|天)/g;
+    opposites = [
+      [/\b(?:enable|allow)\b|开启|启用|允许/i, /\b(?:disable|deny|forbid)\b|关闭|禁用|禁止/i],
+      [/\b(?:delete|remove|discard)\b|删除|移除/i, /\b(?:keep|retain|preserve)\b|保留/i],
+      [/\bbefore\b|之前/i, /\bafter\b|之后/i],
+      [/\b(?:increase|raise)\b|增加|提高/i, /\b(?:decrease|lower)\b|减少|降低/i]
+    ];
+    startsNegative = /^(?:never\b|do not\b|don['’]t\b|不要|不得|禁止|不许|不能|严禁|切勿|避免)/i;
+    quoteKey = (value) => text3(value).replace(/\s+/g, " ").toLowerCase();
     isMyRulesList = (name) => name === MY_RULES_LIST;
-    ruleIdForPreference = (preference2) => `pref_${createHash5("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
     text3 = (value) => typeof value === "string" ? value.trim() : "";
     count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
     quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -5068,15 +5645,12 @@ var init_EnvManager = __esm({
   }
 });
 
-// src/shared/pro-promo.ts
-var PRO_TRIAL_MAX_DAYS, PRO_TRIAL_LABEL, PLAN_USAGE_GAIN_PERCENT, PRO_TRIAL_PITCH;
-var init_pro_promo = __esm({
-  "src/shared/pro-promo.ts"() {
+// src/shared/setup-funnel.ts
+var INTENT_MAX_UPLOAD_BYTES;
+var init_setup_funnel = __esm({
+  "src/shared/setup-funnel.ts"() {
     "use strict";
-    PRO_TRIAL_MAX_DAYS = 30;
-    PRO_TRIAL_LABEL = `${PRO_TRIAL_MAX_DAYS} Day Free Trial`;
-    PLAN_USAGE_GAIN_PERCENT = 100;
-    PRO_TRIAL_PITCH = `${PRO_TRIAL_LABEL} \u2014 memory runs off-plan. Get up to ${PLAN_USAGE_GAIN_PERCENT}% more usage from your plan`;
+    INTENT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
   }
 });
 
@@ -5119,7 +5693,7 @@ var init_cmem_gateway = __esm({
     init_SettingsDefaultsManager();
     init_settings_document();
     init_hook_io();
-    init_pro_promo();
+    init_setup_funnel();
     init_relayed_text();
   }
 });
@@ -5188,7 +5762,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.3.5";
+  if (true) return "17.10.0";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -5755,9 +6329,30 @@ function writeJsonAtomic(path4, value, { readHash } = {}) {
   if (finish) finish();
   else writeJsonFileAtomic(path4, value, { mode: 384 });
 }
+function conversationsByGroup(conversations) {
+  const byGroup = /* @__PURE__ */ new Map();
+  for (const [key, groupId] of Object.entries(conversations)) {
+    let keys = byGroup.get(groupId);
+    if (!keys) {
+      keys = [];
+      byGroup.set(groupId, keys);
+    }
+    keys.push(key);
+  }
+  return byGroup;
+}
 function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = /* @__PURE__ */ new Map(), getProjectRoot = projectRoot } = {}) {
   if (!Array.isArray(decisions?.groups)) throw new TypeError("Decisions need a groups array.");
   const next = structuredClone(stored ?? emptyGroups());
+  const membersByGroup = /* @__PURE__ */ new Map();
+  for (const [key, groupId] of Object.entries(next.conversations)) {
+    let groupMembers = membersByGroup.get(groupId);
+    if (!groupMembers) {
+      groupMembers = /* @__PURE__ */ new Set();
+      membersByGroup.set(groupId, groupMembers);
+    }
+    groupMembers.add(key);
+  }
   for (const [index, decision] of decisions.groups.entries()) {
     const label = `groups[${index}]`;
     if (typeof decision.title !== "string" || !decision.title.trim() || decision.title.length > 120) throw new TypeError(`${label}.title must be 1\u2013120 characters.`);
@@ -5781,7 +6376,10 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
     const id = groupIdFor(decision.conversations[0]);
     if (decision.projectRoot != null && (typeof decision.projectRoot !== "string" || !decision.projectRoot.trim())) throw new TypeError(`${label}.projectRoot must be a non-empty string when given.`);
     const explicitRoot = decision.projectRoot ?? (next.groups[id]?.rootNamed ? next.groups[id].projectRoot : null);
-    const allMembers = [.../* @__PURE__ */ new Set([...decision.conversations, ...Object.entries(next.conversations).filter(([key, groupId]) => groupId === id && !decision.conversations.includes(key)).map(([key]) => key)])];
+    const existingMembers = membersByGroup.get(id);
+    const memberSet = new Set(decision.conversations);
+    if (existingMembers) for (const key of existingMembers) memberSet.add(key);
+    const allMembers = [...memberSet];
     const storedRoot = upgradedGroupRoot(
       next.groups[id]?.projectRoot,
       getProjectRoot(projectOf.get(next.groups[id]?.anchor)),
@@ -5791,17 +6389,24 @@ function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = 
     const roots = /* @__PURE__ */ new Map();
     for (const key of allMembers) {
       const root = getProjectRoot(projectOf.get(key));
-      if (root == null || rootWasUnknown && root === NO_PROJECT && !decision.conversations.includes(key)) continue;
+      if (root == null || rootWasUnknown && root === NO_PROJECT && !members3.has(key)) continue;
       roots.set(root, [...roots.get(root) ?? [], key]);
     }
     if (typeof storedRoot === "string" && !rootWasUnknown && !roots.has(storedRoot)) roots.set(storedRoot, []);
     if (explicitRoot == null && roots.size > 1) throw new TypeError(`${label} joins conversations from different projects (${[...roots.keys()].map((root) => root || "no project").join(", ")}); a request stays inside one project root.`);
     const projectRootOfGroup = explicitRoot != null ? explicitRoot.trim() : roots.size ? [...roots.keys()][0] : storedRoot ?? null;
+    let groupMembers = existingMembers;
+    if (!groupMembers) {
+      groupMembers = /* @__PURE__ */ new Set();
+      membersByGroup.set(id, groupMembers);
+    }
     for (const key of decision.conversations) {
+      const prevId = next.conversations[key];
+      if (prevId && prevId !== id) membersByGroup.get(prevId)?.delete(key);
       next.conversations[key] = id;
+      groupMembers.add(key);
       if (next.ignored) delete next.ignored[key];
     }
-    const memberSet = new Set(allMembers);
     const keptLinks = (next.groups[id]?.links ?? []).filter((link) => link.conversations.every((key) => memberSet.has(key)));
     const known = new Set(keptLinks.map((link) => JSON.stringify(link)));
     const mergedLinks = [...keptLinks, ...links.filter((link) => !known.has(JSON.stringify(link)))];
@@ -5852,8 +6457,8 @@ function reviewText(value, max, label, options) {
   const suffix = "\u2026";
   let prefix = text6.slice(0, max - suffix.length);
   if (/[\uD800-\uDBFF]$/.test(prefix)) prefix = prefix.slice(0, -1);
-  const boundary = prefix.lastIndexOf(" ");
-  if (boundary >= prefix.length - 40) prefix = prefix.slice(0, boundary);
+  const boundary2 = prefix.lastIndexOf(" ");
+  if (boundary2 >= prefix.length - 40) prefix = prefix.slice(0, boundary2);
   return `${prefix.trimEnd()}${suffix}`;
 }
 function reviewQuote(value, max, label, options) {
@@ -5863,8 +6468,8 @@ function reviewQuote(value, max, label, options) {
   options.coercedFields.add(label);
   let quote2 = text6.slice(0, max);
   if (/[\uD800-\uDBFF]$/.test(quote2)) quote2 = quote2.slice(0, -1);
-  const boundary = quote2.lastIndexOf(" ");
-  if (boundary >= quote2.length - 40) quote2 = quote2.slice(0, boundary);
+  const boundary2 = quote2.lastIndexOf(" ");
+  if (boundary2 >= quote2.length - 40) quote2 = quote2.slice(0, boundary2);
   return quote2.trimEnd();
 }
 function reviewList(value, max, label, options) {
@@ -5937,6 +6542,27 @@ function validateOutcome(outcome2, options = {}) {
     }))
   };
 }
+function preferenceScope(preference2, label) {
+  const { scopeTier, scopeName, when = "" } = preference2;
+  if (scopeTier !== void 0 && !RULE_SCOPE_TIERS.includes(scopeTier)) throw new TypeError(`${label}.scopeTier must be everywhere, project or situation.`);
+  const scope = {};
+  if (scopeTier !== void 0) scope.scopeTier = scopeTier;
+  if (scopeTier === "project" || scopeTier === "situation") {
+    const name = boundedText(scopeName, 80, `${label}.scopeName`);
+    if (/^(everywhere|\?)$/i.test(name) || /[\r\n\0]/.test(name)) throw new TypeError(`${label}.scopeName needs a real project or situation.`);
+    scope.scopeName = name;
+  } else if (scopeName !== void 0 && !(scopeTier === "everywhere" && scopeName === "Everywhere")) {
+    throw new TypeError(`${label}.scopeName requires project or situation scopeTier.`);
+  }
+  if (when !== "") {
+    scope.when = boundedText(when, 200, `${label}.when`);
+    const patterns = filePatterns(scope.when);
+    if (patterns !== null && (scopeTier !== "project" || !patterns.length || !/^files: [^\s,，：\\]+(?:, [^\s,，：\\]+)*$/u.test(scope.when) || patterns.some((pattern) => pattern.startsWith("~/")))) {
+      throw new TypeError(`${label}.when needs project scope and only repo-relative patterns, e.g. "files: src/foo/**, tests/*.ts".`);
+    }
+  }
+  return scope;
+}
 function validateProgress(entry, knownGroups, options = {}) {
   if (!entry || typeof entry !== "object") throw new TypeError("Progress must be an object.");
   options = { coerce: false, coercedFields: /* @__PURE__ */ new Set(), droppedPreferences: /* @__PURE__ */ new Set(), ...options };
@@ -5976,7 +6602,13 @@ function validateProgress(entry, knownGroups, options = {}) {
     preferences: preferences.map((preference2, index) => {
       if (!PREFERENCE_KINDS.includes(preference2.kind)) throw new TypeError(`preferences[${index}].kind must be one of ${PREFERENCE_KINDS.join(", ")}.`);
       if (!isIsoOrNull(preference2.at ?? null)) throw new TypeError(`preferences[${index}].at must be an ISO date or null.`);
-      return { kind: preference2.kind, preference: text6(preference2.preference, 200, `preferences[${index}].preference`), quote: reviewQuote(preference2.quote, 300, `preferences[${index}].quote`, options), at: preference2.at ?? null };
+      return {
+        kind: preference2.kind,
+        preference: text6(preference2.preference, 200, `preferences[${index}].preference`),
+        ...preferenceScope(preference2, `preferences[${index}]`),
+        quote: reviewQuote(preference2.quote, 300, `preferences[${index}].quote`, options),
+        at: preference2.at ?? null
+      };
     }),
     outcome: validateOutcome(entry.outcome, options),
     ...ownerMove ? { ownerMove } : {},
@@ -6039,7 +6671,208 @@ function storyParts(narrative) {
     return { part, chars: text6.length, words: words2, budgetChars, budgetWords: Math.max(1, Math.floor(budgetChars / charsPerWord)), overBudgetChars: Math.max(0, text6.length - budgetChars) };
   });
 }
-function validateStory(story) {
+function storyPreference(preference2, index, previousPreferences) {
+  const label = `preferences[${index}]`;
+  if (typeof preference2?.preference !== "string" || !preference2.preference.trim()) return { refused: "no statement" };
+  const statement = boundedText(preference2.preference, 200, `${label}.preference`);
+  const sameWords = previousPreferences.filter((item) => item?.preference === statement);
+  const bare = preference2.scopeTier === void 0 && preference2.scopeName === void 0 && preference2.when === void 0;
+  if (bare && sameWords.length > 1) return { refused: "it matches several saved suggestions" };
+  let scope;
+  try {
+    scope = preferenceScope(bare && sameWords.length ? sameWords[0] : preference2, label);
+  } catch (error62) {
+    if (error62 instanceof TypeError) return { refused: "its scope is not valid" };
+    throw error62;
+  }
+  const sameScope = sameWords.filter((item) => (item.scopeTier ?? "everywhere") === (scope.scopeTier ?? "everywhere") && (item.scopeName ?? "") === (scope.scopeName ?? ""));
+  const matches = sameScope.filter((item) => (item.when ?? "") === (scope.when ?? ""));
+  const previous = matches.length === 1 ? matches[0] : null;
+  if (!previous && sameWords.length && !scope.scopeTier) return { refused: "its scope differs from the saved suggestion" };
+  if (!previous && sameScope.length && !scope.when) return { refused: "its trigger differs from the saved suggestion" };
+  const usable = (quote2) => typeof quote2?.quote === "string" && quote2.quote.trim();
+  const quotes = Array.isArray(preference2.quotes) ? preference2.quotes.filter(usable) : [];
+  const hasQuote = (item, quote2) => Array.isArray(item?.quotes) && item.quotes.some((saved) => saved?.quote === quote2.quote && (saved.at ?? null) === (quote2.at ?? null));
+  if (quotes.some((quote2) => !hasQuote(previous, quote2) && sameWords.some((item) => item.scopeTier && hasQuote(item, quote2)))) return { refused: "its quote belongs to another scope" };
+  if (bare && previous?.scopeTier && quotes.some((quote2) => !hasQuote(previous, quote2))) return { refused: "a new quote came without its scope" };
+  if (!quotes.length && Array.isArray(previous?.quotes)) quotes.push(...previous.quotes.filter(usable));
+  if (!quotes.length) return { refused: "no owner quote" };
+  return { kept: {
+    preference: statement,
+    ...scope,
+    kind: PREFERENCE_KINDS.includes(preference2.kind) ? preference2.kind : previous?.kind ?? "directive",
+    supportCount: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : previous?.supportCount ?? 1,
+    quotes: quotes.slice(0, 3).map((quote2, quoteIndex) => ({ quote: boundedQuote(quote2.quote, 300, `${label}.quotes[${quoteIndex}]`), at: isIsoOrNull(quote2.at ?? null) ? quote2.at ?? null : null }))
+  } };
+}
+function checkedPreferences(preferences, saved, refused, check2) {
+  const kept = [];
+  for (const [index, preference2] of preferences.entries()) {
+    const result = check2(preference2, index);
+    if (result.kept) {
+      kept.push(result.kept);
+      continue;
+    }
+    const words2 = typeof preference2?.preference === "string" ? preference2.preference.trim() : "";
+    const fallbacks = saved.filter((item) => item?.preference === words2 && !kept.includes(item));
+    refused.push({ preference: words2, reason: result.refused, keptSaved: saved.some((item) => item?.preference === words2) });
+    kept.push(...fallbacks);
+  }
+  return kept;
+}
+function buildLiteralPrefilterRegex(patterns) {
+  const unique = [...new Set(patterns.filter(Boolean))];
+  if (!unique.length) return null;
+  const root = /* @__PURE__ */ new Map();
+  for (const pattern of unique) {
+    let node2 = root;
+    for (const ch of pattern) {
+      if (node2.end) break;
+      let child = node2.get(ch);
+      if (!child) {
+        child = /* @__PURE__ */ new Map();
+        node2.set(ch, child);
+      }
+      node2 = child;
+    }
+    node2.end = true;
+    node2.clear();
+  }
+  const escapeChar = (ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const compile2 = (node2) => {
+    const branches = [];
+    for (const [ch, child] of node2) {
+      const escaped = escapeChar(ch);
+      branches.push(child.size === 0 ? escaped : escaped + compile2(child));
+    }
+    return branches.length === 1 ? branches[0] : `(?:${branches.join("|")})`;
+  };
+  return new RegExp(compile2(root));
+}
+function quotedTime(at) {
+  const from = Date.parse(at ?? "");
+  if (!Number.isFinite(from)) return null;
+  const length = /\d:\d\d:\d\d[.,]\d/.test(at) ? 1 : /\d:\d\d:\d\d/.test(at) ? 1e3 : /\d:\d\d/.test(at) ? 6e4 : 864e5;
+  return { from, to: from + length, dayOnly: length === 864e5, exact: length <= 1e3 };
+}
+function groundStoryPreferences(preferences, ledger, open2, refused) {
+  const existing = (ledger.story?.preferences ?? []).filter((item) => item?.source !== OWNER_GOALS_LIST);
+  const savedFor = (item) => existing.find((saved) => saved.preference === item.preference && (saved.scopeTier ?? "everywhere") === (item.scopeTier ?? "everywhere") && (saved.scopeName ?? "") === (item.scopeName ?? "") && (saved.when ?? "") === (item.when ?? ""));
+  const isSaved = (item, quote2) => savedFor(item)?.quotes?.some((saved) => saved.quote === quote2.quote && (saved.at ?? null) === quote2.at);
+  const checks = /* @__PURE__ */ new Map();
+  for (const item of preferences) for (const quote2 of item.quotes) {
+    checks.set(quote2, { pieces: quotePieces(quote2.quote), time: quotedTime(quote2.at), said: [], timeRead: false });
+  }
+  let everyPromptRead = true;
+  const groups = /* @__PURE__ */ new Map();
+  for (const review of Object.values(ledger.progress)) {
+    const keys = (review.reviewedConversations ?? []).filter(isConversationKey);
+    if (!keys.length) everyPromptRead = false;
+    for (const key of keys) groups.set(key, ledger.groups.conversations?.[key] === review.groupId ? review.groupId : groups.get(key) ?? null);
+  }
+  const projects = /* @__PURE__ */ new Map();
+  const spokenInScope = (item, quote2) => checks.get(quote2).said.filter(({ key }) => item.scopeTier !== "project" || item.scopeName === projects.get(key));
+  if (checks.size && groups.size) {
+    const database = open2();
+    const readProjects = () => {
+      const keys = new Set([...checks.values()].flatMap((check2) => check2.said.map((said) => said.key)).filter((key) => !projects.has(key)));
+      if (keys.size) for (const [key, project] of readConversationProjects(database, [...keys])) projects.set(key, project);
+    };
+    const quoteChecks = [];
+    const exactTimeChecks = [];
+    const prefilterKeys = [];
+    for (const check2 of checks.values()) {
+      if (check2.pieces.length) {
+        quoteChecks.push(check2);
+        let longest = check2.pieces[0];
+        for (let i = 1; i < check2.pieces.length; i++) if (check2.pieces[i].length > longest.length) longest = check2.pieces[i];
+        prefilterKeys.push(longest);
+      }
+      if (check2.time?.exact) exactTimeChecks.push(check2);
+    }
+    const quotePrefilter = buildLiteralPrefilterRegex(prefilterKeys);
+    const seen = /* @__PURE__ */ new Set();
+    const read = (session, prompts) => {
+      const sessionKey = conversationKey(session);
+      for (const prompt of prompts) {
+        if (seen.has(prompt.id) || ledger.agentWrittenPromptIds?.has(prompt.id)) continue;
+        seen.add(prompt.id);
+        const at = prompt.created_at_epoch;
+        for (const check2 of exactTimeChecks) {
+          if (at >= check2.time.from && at < check2.time.to) check2.timeRead = true;
+        }
+        if (!quotePrefilter) continue;
+        const words2 = comparableQuote(requestText(prompt.prompt_text, Infinity) ?? "");
+        if (!words2 || !quotePrefilter.test(words2)) continue;
+        for (const check2 of quoteChecks) {
+          if (check2.pieces.every((piece) => words2.includes(piece))) check2.said.push({ at, key: sessionKey });
+        }
+      }
+    };
+    const times = [...checks.values()].map((check2) => check2.time).filter((time4) => time4 && !time4.dayOnly);
+    for (const { from, to } of times) {
+      const rows = database.prepare(`SELECT u.id, u.prompt_text, u.created_at_epoch, s.content_session_id, s.platform_source
+        FROM user_prompts u JOIN sdk_sessions s ON s.id = u.session_db_id WHERE u.created_at_epoch >= ? AND u.created_at_epoch < ?`).all(from, to);
+      for (const row of rows) read(row, [row]);
+    }
+    readProjects();
+    if (preferences.some((item) => item.quotes.some((quote2) => !isSaved(item, quote2) && !spokenInScope(item, quote2).length))) {
+      const sessions = sessionsOf(database, [...groups.keys()]);
+      const readSessions = (chunk) => {
+        const bySession = promptsOf(database, chunk.map((session) => session.id), { fullAsks: true });
+        for (const session of chunk) {
+          const prompts = bySession.get(session.id) ?? [];
+          const { original } = openingAsk(session, prompts, ledger.agentWrittenPromptIds);
+          read(session, prompts);
+          if (original?.source === "session-initial-request") read(session, [{ id: `session:${session.id}`, prompt_text: session.user_prompt, created_at_epoch: original.atEpoch }]);
+          if (!prompts.length && !original) everyPromptRead = false;
+        }
+      };
+      for (let index = 0; index < sessions.length; index += 100) readSessions(sessions.slice(index, index + 100));
+      if (sessions.length < groups.size) everyPromptRead = false;
+      readProjects();
+    }
+  }
+  return checkedPreferences(preferences, existing, refused, (item) => {
+    const support = /* @__PURE__ */ new Set(), spokenIn = /* @__PURE__ */ new Set();
+    const quotes = [];
+    let reason = null, everyQuoteFound = true;
+    for (const quote2 of item.quotes) {
+      const { time: time4, said, timeRead } = checks.get(quote2);
+      const inScope = spokenInScope(item, quote2);
+      if (inScope.length) {
+        const atThatTime = inScope.filter(({ at }) => time4 && at >= time4.from && at < time4.to);
+        const spoken = atThatTime.length ? atThatTime : inScope;
+        for (const { key } of spoken) {
+          if (groups.get(key)) support.add(groups.get(key));
+          spokenIn.add(projects.get(key) ?? "");
+        }
+        quotes.push(spoken.length === 1 && Number.isFinite(spoken[0].at) && !isSaved(item, quote2) ? { ...quote2, at: iso3(spoken[0].at) } : quote2);
+      } else if (isSaved(item, quote2) || !said.length && !timeRead && !everyPromptRead) {
+        quotes.push(quote2);
+        everyQuoteFound = false;
+      } else reason = said.length ? "its quote is from another project" : "its quote is not in the owner's prompts";
+    }
+    if (!quotes.length) return { refused: reason };
+    const old = savedFor(item);
+    const scope = !old && item.scopeTier === void 0 && everyQuoteFound && spokenIn.size === 1 && !spokenIn.has("") ? { scopeTier: "project", scopeName: [...spokenIn][0] } : {};
+    return { kept: { ...item, ...scope, quotes, supportCount: everyQuoteFound || support.size ? Math.max(old?.supportCount || 1, support.size) : item.supportCount } };
+  });
+}
+function mergeSuggestions(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, STORY_MERGE_PAIRS_MAX).flatMap((pair) => {
+    if (!RULE_SCOPE_TIERS.includes(pair?.scopeTier) || typeof pair.when !== "string") return [];
+    const { left, right } = pair;
+    if (![left, right].every((t) => typeof t === "string" && t.trim() && t.length <= 600) || left === right) return [];
+    try {
+      return [{ ...preferenceScope(pair, "mergeSuggestions"), when: pair.when.trim(), left: left.trim(), right: right.trim() }];
+    } catch {
+      return [];
+    }
+  });
+}
+function validateStory(story, previousPreferences = [], refused = []) {
   const preferences = boundedList(story?.preferences, STORY_PREFERENCES_MAX, "preferences");
   const narrativeChars = typeof story?.narrative === "string" ? story.narrative.length : 0;
   if (narrativeChars > STORY_NARRATIVE_MAX) {
@@ -6055,22 +6888,33 @@ function validateStory(story) {
     throw new TypeError(`narrative is ${narrativeChars} characters; it must be 1\u2013${STORY_NARRATIVE_MAX}. Bring it to about ${STORY_NARRATIVE_TARGET} characters: ${steps.join(", then ") || "condense every part"}.`);
   }
   return {
+    ...Array.isArray(story.mergeSuggestions) ? { mergeSuggestions: mergeSuggestions(story.mergeSuggestions) } : {},
     narrative: boundedText(story?.narrative, STORY_NARRATIVE_MAX, "narrative"),
-    preferences: preferences.map((preference2, index) => ({
-      preference: boundedText(preference2.preference, 200, `preferences[${index}].preference`),
-      kind: PREFERENCE_KINDS.includes(preference2.kind) ? preference2.kind : "directive",
-      supportCount: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : 1,
-      quotes: (preference2.quotes ?? []).slice(0, 3).map((quote2, quoteIndex) => ({ quote: boundedQuote(quote2.quote, 300, `preferences[${index}].quotes[${quoteIndex}]`), at: isIsoOrNull(quote2.at ?? null) ? quote2.at ?? null : null }))
-    }))
+    preferences: checkedPreferences(preferences, previousPreferences, refused, (preference2, index) => storyPreference(preference2, index, previousPreferences)).slice(0, STORY_PREFERENCES_MAX)
   };
 }
 function dismissedRuleStatements(database, { localDeviceId: localDeviceId2 = "" } = {}) {
   const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
-  return buildRules(state, null).rules.filter((rule) => rule.status === "dismissed").map((rule) => rule.then);
+  return buildRules(state, null).rules.filter((rule) => rule.status === "dismissed").map(({ scopeTier, scopeName, when, then }) => scopeTier === "everywhere" && !when ? then : { scopeTier, scopeName, when, then });
 }
-function storyInput(groups, reviews, story, dismissedRules) {
+function activeRuleStatements(database, { localDeviceId: localDeviceId2 = "" } = {}) {
+  const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
+  return buildRules(state, null).rules.filter((rule) => rule.status === "on" || rule.status === "off").map((rule) => ({
+    ruleId: rule.ruleId,
+    scopeTier: rule.scopeTier,
+    scopeName: rule.scopeName,
+    when: rule.when,
+    then: rule.then,
+    status: rule.status
+  }));
+}
+function preferenceRule({ preference: preference2, scopeTier, scopeName, when = "" }) {
+  return { then: preference2, when, ...scopeTier !== void 0 ? { scopeTier } : {}, ...scopeName !== void 0 ? { scopeName } : {} };
+}
+function storyInput(groups, reviews, story, dismissedRules, activeRules = []) {
   const update = Number.isFinite(Date.parse(story?.writtenAt ?? ""));
   const previousNarrativeChars = story?.narrative?.length ?? 0;
+  const ownerGoalsRules = (story?.preferences ?? []).filter((preference2) => preference2?.source === OWNER_GOALS_LIST && typeof preference2?.preference === "string" && preference2.preference.trim()).map(preferenceRule);
   return {
     groups,
     update,
@@ -6083,6 +6927,8 @@ function storyInput(groups, reviews, story, dismissedRules) {
     mergeOldestChapters: update ? storyChaptersToMerge(story.narrative) : 0,
     reviews,
     dismissedRules,
+    activeRules,
+    ownerGoalsRules,
     // Rules owner-goals put in the story are its own (record-story carries them over): shown here, the story model
     // would echo them back without their source and when, leaving copies a later owner-goals save cannot replace.
     previousStory: story && { ...story, preferences: (story.preferences ?? []).filter((preference2) => preference2?.source !== OWNER_GOALS_LIST) }
@@ -6119,9 +6965,10 @@ function readLedger(dir = LEDGER_DIR) {
     readHashes
   };
 }
-function groupDetails(groupId, ledger, candidatesByKey) {
+function groupDetails(groupId, ledger, candidatesByKey, membersByGroup = null) {
   const group = ledger.groups.groups[groupId];
-  const conversations = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => candidatesByKey.get(key) ?? { conversationKey: key, outsideWindow: true });
+  const memberKeys = membersByGroup ? membersByGroup.get(groupId) ?? [] : Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => key);
+  const conversations = memberKeys.map((key) => candidatesByKey.get(key) ?? { conversationKey: key, outsideWindow: true });
   const loaded = conversations.filter((conversation2) => !conversation2.outsideWindow);
   return {
     groupId,
@@ -6140,7 +6987,8 @@ function pendingReviews(ledger, database, sinceEpoch) {
   const candidates = new Map(readCandidates(database, { sinceEpoch, excludedPromptIds: ledger.agentWrittenPromptIds }).map((candidate) => [candidate.conversationKey, candidate]));
   const ungrouped = [...candidates.keys()].filter((key) => !ledger.groups.conversations[key] && !ledger.groups.ignored?.[key]).length;
   const ids = [...new Set([...candidates.keys()].map((key) => ledger.groups.conversations[key]).filter(Boolean))];
-  const due = ids.map((id) => groupDetails(id, ledger, candidates)).filter((group) => !reviewIsCurrent(group.previousReview, group.conversations.map((conversation2) => conversation2.conversationKey), group.lastActivityEpoch)).sort((a, b) => b.lastActivityEpoch - a.lastActivityEpoch);
+  const membersByGroup = conversationsByGroup(ledger.groups.conversations);
+  const due = ids.map((id) => groupDetails(id, ledger, candidates, membersByGroup)).filter((group) => !reviewIsCurrent(group.previousReview, group.conversations.map((conversation2) => conversation2.conversationKey), group.lastActivityEpoch)).sort((a, b) => b.lastActivityEpoch - a.lastActivityEpoch);
   return { due, ungrouped };
 }
 function openingAsks(database, ledger, conversationKeys) {
@@ -6532,8 +7380,9 @@ function groupingInput(ledger, database, { sinceEpoch, limit = GROUPING_BATCH, s
   const mayBeUpgraded = (group) => root.includes("/") && rootIsStored(group) && root.startsWith(`${group.projectRoot}/`);
   const anchorProjects = readConversationProjects(database, Object.values(ledger.groups.groups).filter((group) => !rootIsStored(group) || mayBeUpgraded(group)).map((group) => group.anchor));
   const groupRoot = (group) => rootIsStored(group) ? upgradedGroupRoot(group.projectRoot, projectRoot(anchorProjects.get(group.anchor))) : projectRoot(anchorProjects.get(group.anchor)) ?? group.projectRoot ?? null;
+  const membersByGroup = conversationsByGroup(ledger.groups.conversations);
   const openRequests = Object.entries(ledger.groups.groups).filter(([groupId, group]) => groupRoot(group) === root && !CLOSED_STATES.has(ledger.progress[groupId]?.state)).map(([groupId, group]) => {
-    const members3 = Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => byKey.get(key)).filter(Boolean);
+    const members3 = (membersByGroup.get(groupId) ?? []).map((key) => byKey.get(key)).filter(Boolean);
     const asks = members3.flatMap((member) => member.asks).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || b.promptId - a.promptId);
     return {
       groupId,
@@ -6659,23 +7508,47 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   }
   if (command2 === "story-input") {
     const { groups, progress, story } = readLedger(dir);
-    const reviews = Object.values(progress).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)));
+    const reviews = Object.values(progress).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)) || a.groupId.localeCompare(b.groupId));
     const writtenAt = Date.parse(story?.writtenAt ?? "");
+    const databaseHandle = db();
+    const moved = Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews;
+    const projects = readConversationProjects(databaseHandle, moved.flatMap((review) => review.reviewedConversations ?? []));
+    for (const review of moved) {
+      review.projects = [...new Set((review.reviewedConversations ?? []).map((key) => projects.get(key)).filter(Boolean))];
+    }
     return print2(storyInput(
       Object.keys(groups.groups).length,
-      Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews,
+      moved,
       story,
-      dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 })
+      dismissedRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 }),
+      activeRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 })
     ));
   }
-  if (command2 === "dismissed-rules") return print2({ dismissedRules: dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 }) });
+  if (command2 === "dismissed-rules") {
+    const databaseHandle = db();
+    return print2({
+      dismissedRules: dismissedRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 }),
+      activeRules: activeRuleStatements(databaseHandle, { localDeviceId: localDeviceId2 })
+    });
+  }
   if (command2 === "record-story") {
-    const validated = validateStory(readInput(args[0] ?? "-"));
     const ledger = readLedger(dir);
+    const refused = [];
+    const validated = validateStory(readInput(args[0] ?? "-"), (ledger.story?.preferences ?? []).filter((item) => item?.source !== OWNER_GOALS_LIST), refused);
+    validated.preferences = groundStoryPreferences(validated.preferences, ledger, db, refused);
     const fromOwnerGoals = (ledger.story?.preferences ?? []).filter((preference2) => preference2?.source === OWNER_GOALS_LIST);
-    const story = { ...validated, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso3(now) };
+    const { mergeSuggestions: proposed, ...content } = validated;
+    const story = { ...content, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso3(now) };
+    const pairs = proposed?.map(({ left, right, ...scope }) => ruleMergePair({ ...scope, then: left }, { ...scope, then: right })) ?? ledger.story?.ruleMergePairs;
+    if (Array.isArray(pairs) && pairs.length) {
+      const state = reduceWorkState(readWorkStateRows(db(), { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
+      const { rules } = buildRules(state, { story }, { includeHints: false });
+      const available = new Set(rules.filter((rule) => ["on", "off", "suggested"].includes(rule.status)).map((rule) => ruleIdForPreference(rule.then, rule)));
+      const current = [...new Set(pairs.slice(0, STORY_MERGE_PAIRS_MAX))].filter((pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair) && pair.split(":").every((id) => available.has(id)));
+      if (current.length) story.ruleMergePairs = current;
+    }
     writeJsonAtomic(join11(dir, "story.json"), story, { readHash: readHashOf(ledger, "story.json") });
-    return print2({ recorded: "story", preferences: story.preferences.length });
+    return print2({ recorded: "story", preferences: story.preferences.length, ...refused.length ? { refusedPreferences: refused } : {} });
   }
   const focusQuestion = () => {
     const ledger = readLedger(dir), focus2 = readFocus(db(), { localDeviceId: requireDeviceId(localDeviceId2) });
@@ -6708,7 +7581,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   if (command2 === "refresh-needs") return print2(refreshNeeds({ dir, database: db(), now, days: option(args, "days", 14), localDeviceId: localDeviceId2 }));
   throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|dismissed-rules|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).");
 }
-var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_PREFERENCES_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH, REFRESH_CLI_READ_COMMANDS;
+var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_PREFERENCES_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, comparableQuote, quotePieces, STORY_MERGE_PAIRS_MAX, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH, REFRESH_CLI_READ_COMMANDS;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -6720,6 +7593,7 @@ var init_request_groups = __esm({
     init_shared_file_hooks();
     init_work_state_status();
     init_work_state_reduce();
+    init_rule_files();
     init_my_rules();
     init_progress_states();
     init_atomic_json();
@@ -6753,6 +7627,9 @@ var init_request_groups = __esm({
     STORY_CHAPTER_MIN_BUDGET = 300;
     STORY_CHARS_PER_WORD = 6;
     STORY_REFUSAL_PARTS = 6;
+    comparableQuote = (value) => value.normalize("NFKC").replace(/\\?[\u2018\u2019\u201c\u201d"']/g, "'").replace(/\s{2,}|[^\S ]+/g, " ").trim().toLowerCase();
+    quotePieces = (quote2) => quote2.split(/\.\.\.|…/).map(comparableQuote).filter(Boolean);
+    STORY_MERGE_PAIRS_MAX = 20;
     readHashOf = (ledger, name) => ledger.readHashes[name] ?? bytesHash(null);
     CONVERSATIONS_PER_QUERY = 400;
     records = (database, ledger, groupIds, requests) => {
@@ -6781,13 +7658,14 @@ var init_request_groups = __esm({
 import { join as join13 } from "node:path";
 
 // src/integrations/harness-worker.ts
-import { existsSync as existsSync6, readFileSync as readFileSync4 } from "node:fs";
-import { homedir as homedir5 } from "node:os";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync7, readFileSync as readFileSync5 } from "node:fs";
+import { homedir as homedir6 } from "node:os";
+import { join as join8 } from "node:path";
 init_data_dir();
 init_expand_home();
 init_hook_constants();
 init_install_port();
+init_SettingsDefaultsManager();
 
 // src/shared/worker-url.ts
 var InvalidWorkerUrlError = class extends Error {
@@ -6876,11 +7754,11 @@ function warnPlainHttpRemoteToken(origin) {
 
 // src/integrations/harness-worker.ts
 function dataDirectory() {
-  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join7(homedir5(), ".claude-mem"));
+  return expandHome(process.env.CLAUDE_MEM_DATA_DIR || join8(homedir6(), ".claude-mem"));
 }
 function readHarnessSettingsFile(dataDir) {
   try {
-    const document = JSON.parse(readFileSync4(join7(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
+    const document = JSON.parse(readFileSync5(join8(dataDir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
     const nested = document?.env;
     return nested && typeof nested === "object" && !Array.isArray(nested) && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")) ? nested : document ?? {};
   } catch {
@@ -6902,6 +7780,30 @@ function resolveHarnessHostPortOrigin() {
   const host = configuredHost === "localhost" ? "127.0.0.1" : configuredHost;
   const port = setting("CLAUDE_MEM_WORKER_PORT", String(getDefaultWorkerPort(dataDir)));
   return "http://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port;
+}
+function resolveHarnessLocalWriterConnection(dataDir) {
+  const bindSettings = SettingsDefaultsManager.loadFromFile(
+    join8(SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"), "settings.json"),
+    true,
+    { readOnly: true }
+  );
+  const port = parseWorkerPortValue(bindSettings.CLAUDE_MEM_WORKER_PORT);
+  if (port === null) return null;
+  const host = bindSettings.CLAUDE_MEM_WORKER_HOST;
+  const target = new URL("http://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port);
+  if (target.hostname === "0.0.0.0") target.hostname = "127.0.0.1";
+  if (target.hostname === "[::]") target.hostname = "[::1]";
+  if (!isLoopbackHostname(target.hostname) || target.username || target.password || target.pathname !== "/" || target.search || target.hash) return null;
+  const baseUrl = target.origin;
+  const settings2 = readHarnessSettingsFile(dataDir);
+  const auth = localApiTokenHeadersFor({
+    token: normalizeLocalApiToken(settings2.CLAUDE_MEM_LOCAL_API_TOKEN),
+    workerOrigin: baseUrl,
+    localOrigin: baseUrl,
+    configuredHost: target.hostname,
+    remoteTokenHost: ""
+  });
+  return { baseUrl, auth };
 }
 function resolveHarnessWorkerUrl() {
   return normalizeWorkerBaseUrl(harnessSetting()("CLAUDE_MEM_WORKER_URL", "")) || resolveHarnessHostPortOrigin();
@@ -7150,7 +8052,8 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
     predicates.push(`memory_session_id IN (${memoryIds.map(() => "?")})`);
     args.push(...memoryIds);
   }
-  const columns = "id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch";
+  const hasCwd = safeRead(database, "PRAGMA table_info(sdk_sessions)").some((column) => column.name === "cwd");
+  const columns = "id, project, platform_source, content_session_id, memory_session_id, user_prompt, custom_title, status, started_at_epoch, completed_at_epoch" + (hasCwd ? ", cwd" : "");
   const loaded = new Map((predicates.length ? safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE ${predicates.join(" OR ")}`, args) : []).map((session) => [session.id, session]));
   const recentAsks = safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE id IN (
     SELECT session_db_id FROM user_prompts WHERE created_at_epoch >= ? GROUP BY session_db_id ORDER BY MAX(created_at_epoch) DESC LIMIT ?)`, [now - REQUEST_WINDOW_MS, requestSessionLimit]);
@@ -23663,16 +24566,16 @@ function foldObjects(members3) {
   if (objects.every((object4) => object4.additionalProperties === false)) {
     folded.additionalProperties = false;
   } else {
-    const constraints = [];
+    const constraints2 = [];
     for (const object4 of objects) {
       const constraint = undeclaredConstraint(object4);
-      if (constraint && !constraints.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
-        constraints.push(constraint);
+      if (constraint && !constraints2.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
+        constraints2.push(constraint);
     }
-    if (constraints.length === 1)
-      folded.additionalProperties = constraints[0];
-    else if (constraints.length > 1)
-      folded.additionalProperties = { allOf: constraints };
+    if (constraints2.length === 1)
+      folded.additionalProperties = constraints2[0];
+    else if (constraints2.length > 1)
+      folded.additionalProperties = { allOf: constraints2 };
   }
   return folded;
 }
@@ -24480,13 +25383,13 @@ var recordProcessor = (schema, ctx, _json, params) => {
         ...params,
         path: [...params.path, "propertyNames"]
       });
-      let pending = pendingRecords.get(ctx);
-      if (!pending) {
-        pending = [];
-        pendingRecords.set(ctx, pending);
+      let pending2 = pendingRecords.get(ctx);
+      if (!pending2) {
+        pending2 = [];
+        pendingRecords.set(ctx, pending2);
         ctx.deferred.push(() => rewriteKeyNames(ctx));
       }
-      pending.push(schema);
+      pending2.push(schema);
     }
     json2.additionalProperties = processSchema(def.valueType, ctx, {
       ...params,
@@ -27707,7 +28610,7 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
   if (!object3(value)) return false;
   if (kind === "group") return object3(value.group) && string4(value.group.title, 120) && value.group.title.trim().length > 0 && conversation(value.group.anchor) && list(value.members, conversation) && value.members.length > 0 && new Set(value.members).size === value.members.length && value.members.includes(value.group.anchor) && optional2(value.group.projectRoot, (root) => string4(root, 2e3)) && optional2(value.group.rootNamed, (root) => typeof root === "boolean") && optional2(value.group.product, (product) => string4(product, 48e3)) && optional2(value.group.anchorAsk, (ask) => object3(ask) && string4(ask.text, 2e3) && optional2(ask.atEpoch, epoch)) && optional2(value.group.links, (links) => list(links, (link) => object3(link) && string4(link.kind, 80) && string4(link.evidence, 48e3) && list(link.conversations, conversation))) && optional2(value.suggestions, (suggestions) => object3(suggestions) && Object.entries(suggestions).every(([candidate, suggestion]) => conversation(candidate) && object3(suggestion) && suggestion.requestId === key && optional2(suggestion.confidence, (score) => typeof score === "number" && score >= 0 && score <= 1) && optional2(suggestion.evidence, (evidence2) => string4(evidence2, 4e3)) && optional2(suggestion.status, (status) => ["open", "joined", "declined", "dismissed"].includes(status))));
   if (kind === "progress") return value.groupId === key && PROGRESS_STATES.includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome) && optional2(value.ownerMove, (move) => object3(move) && string4(move.what, 200) && move.what.trim().length > 0 && optional2(move.since, date5));
-  if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
+  if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.ruleMergePairs, (pairs) => list(pairs, (pair) => typeof pair === "string" && /^pref_[a-f0-9]{12}:pref_[a-f0-9]{12}$/.test(pair), 20)) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
   if (kind === "refresh") return value.originDeviceId === key && ["idle", "running", "ok", "failed", "waiting-for-agent"].includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
   if (kind === "exclusion") {
     let identity;
@@ -27900,7 +28803,7 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
   }
   for (const [key, ignored] of Object.entries(ledger?.groups?.ignored ?? {})) add("ignored", key, portableWorkValue(database, ignored, deviceId));
   for (const [id, progress] of Object.entries(ledger?.progress ?? {})) add("progress", id, portableWorkValue(database, pick2(progress, ["groupId", "state", "percent", "startedAt", "shippedAt", "lastActivityAt", "summary", "narrative", "milestones", "preferences", "outcome", "ownerMove", "evidence", "reviewedThrough", "reviewedConversations", "coercedFields", "checkedAt", "changedAt", "readings", "title"]), deviceId));
-  if (ledger?.story) add("story", "current", portableWorkValue(database, pick2(ledger.story, ["narrative", "preferences", "writtenAt", "generatedAt", "source"]), deviceId));
+  if (ledger?.story) add("story", "current", portableWorkValue(database, pick2(ledger.story, ["narrative", "preferences", "ruleMergePairs", "writtenAt", "generatedAt", "source"]), deviceId));
   if (ledger?.refresh) {
     const fields = ["state", "reason", "agent", "result", "startedAt", "finishedAt", "checkedAt"];
     add("refresh", deviceId, { originDeviceId: deviceId, ...Object.fromEntries(fields.filter((key) => ledger.refresh[key] !== void 0).map((key) => [key, ledger.refresh[key]])) });
@@ -28632,6 +29535,11 @@ function isTransientSqliteBusy(error62) {
 // src/services/work-view/shared-ledger-adapter.mjs
 var digest2 = (value) => createHash9("sha256").update(canonicalJson(value ?? null)).digest("hex");
 var MAX_FILE_BYTES = 8 * 1024 * 1024;
+var transientFileCodes = /* @__PURE__ */ new Set(["ENOSPC", "EDQUOT", "EBUSY", "EAGAIN", "EINTR", "EMFILE", "ENFILE"]);
+function isTransientFileFailure(error62) {
+  if (transientFileCodes.has(error62?.code)) return true;
+  return process.platform === "win32" && (error62?.code === "EPERM" || error62?.code === "EACCES") && (error62?.syscall === "rename" || error62?.syscall === "unlink");
+}
 var fixedFiles = ["request-groups.json", "story.json", "refresh.json", "agent-written-prompts.json"];
 var fileKinds = (name) => name === "request-groups.json" ? ["group", "ignored"] : name === "story.json" ? ["story"] : name === "refresh.json" ? ["refresh"] : name === "agent-written-prompts.json" ? ["exclusion"] : /^progress\/g_[a-f0-9]{12}\.json$/.test(name) ? ["progress"] : [];
 function load(path4) {
@@ -28746,8 +29654,9 @@ function membershipSafeBatches(changes, shared, size) {
 }
 var SharedLedgerAdapter = class {
   constructor(db, { directory, deviceId, project = "__my_work__", notify = () => {
+  }, onPendingMaterialization = () => {
   } }) {
-    Object.assign(this, { db, directory, deviceId, project, notify });
+    Object.assign(this, { db, directory, deviceId, project, notify, onPendingMaterialization });
     this.errors = [];
     this.activity = null;
     this.copyHash = null;
@@ -28778,7 +29687,7 @@ var SharedLedgerAdapter = class {
     const kinds = fileKinds(name);
     return [...shared.records].filter(([, record2]) => record2.deleted && kinds.includes(record2.kind) && (record2.kind !== "progress" || record2.key === name.slice(9, -5)) && (record2.kind !== "refresh" || record2.key === this.deviceId)).map(([key]) => key);
   }
-  remember(name, value, updates, shared, pending, pendingDelete = false) {
+  remember(name, value, updates, shared, pending2, pendingDelete = false) {
     value = redactJsonStrings(value);
     const prior = this.state(name);
     const keys = updates.map((update) => sharedRecordKey(update.kind, update.key));
@@ -28786,7 +29695,7 @@ var SharedLedgerAdapter = class {
     const bases = Object.fromEntries([...knownKeys].map((key) => [key, shared.records.get(key)?.hash ?? prior.bases[key] ?? null]));
     this.db.prepare(`INSERT INTO my_work_file_state(name, observed_hash, bases, keys_json, pending_json, pending_delete) VALUES(?, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET observed_hash=excluded.observed_hash, bases=excluded.bases,
-      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending ? prior.observed_hash ?? observedFileHash(join12(this.directory, name)) : digest2(value), JSON.stringify(bases), JSON.stringify(keys), pending ? JSON.stringify(value) : null, Number(pending && pendingDelete));
+      keys_json=excluded.keys_json, pending_json=excluded.pending_json, pending_delete=excluded.pending_delete`).run(name, pending2 ? prior.observed_hash ?? observedFileHash(join12(this.directory, name)) : digest2(value), JSON.stringify(bases), JSON.stringify(keys), pending2 ? JSON.stringify(value) : null, Number(pending2 && pendingDelete));
   }
   localLedger() {
     try {
@@ -28988,6 +29897,7 @@ var SharedLedgerAdapter = class {
       }).immediate();
       return { materialization: "complete" };
     } catch (error62) {
+      this.wakePendingMaterialization();
       return { materialization: "pending", reason: isTransientSqliteBusy(error62) ? `another writer held the claude-mem database for longer than ${this.busyTimeoutMs()} ms` : String(error62?.message ?? error62) };
     } finally {
       if (temporary) removeTemporary(temporary);
@@ -29004,25 +29914,41 @@ var SharedLedgerAdapter = class {
       this.lastDiagnostic = null;
     }
   }
+  /** A durable decision needs a recovery pass, even if no file or DB event follows it.
+   * The callback only wakes the existing reconciler; it must never turn a saved
+   * decision into a failed action. The reconciler classifies subsequent failures. */
+  wakePendingMaterialization() {
+    try {
+      this.onPendingMaterialization();
+    } catch {
+    }
+  }
   /** After the owning transaction commits, materialize its durable recovery intent. */
   materializeFile(stage) {
     this.notifyCommitted(stage);
     if (!stage) return { materialization: "complete" };
     const { name, value, updates } = stage;
     try {
-      return { materialization: this.completePending(name, value, updates) ? "complete" : "pending" };
+      if (this.completePending(name, value, updates)) return { materialization: "complete" };
     } catch {
-      return { materialization: "pending" };
     }
+    this.wakePendingMaterialization();
+    return { materialization: "pending" };
   }
   /**
    * Replace the file and clear the receipt only if `value` is still the pending
    * intent. The write lock is held throughout, so a writer on another connection
    * commits fully before this check or after this commit, never in between.
+   * `staged` (a projection's stageProjection result) also refuses to replace an external edit this pass has not read.
+   * External writers do not take the write lock, so the file is checked here, right before it is replaced.
    */
-  completePending(name, value, updates, shared) {
+  completePending(name, value, updates, shared, staged) {
     return this.db.transaction(() => {
       if (this.state(name).pending_json !== JSON.stringify(redactJsonStrings(value))) return false;
+      if (staged && !this.fileStillHolds(name, staged.captured?.observed_hash ?? digest2(null))) {
+        this.restoreState(name, staged.captured);
+        return false;
+      }
       if (value === null) {
         try {
           unlinkSync2(join12(this.directory, name));
@@ -29034,10 +29960,26 @@ var SharedLedgerAdapter = class {
       return true;
     }).immediate();
   }
+  /** A file that cannot be read counts as changed: throwing here would leave the staged intent to block every later edit. */
+  fileStillHolds(name, hash3) {
+    try {
+      return observedFileHash(join12(this.directory, name)) === hash3;
+    } catch {
+      return false;
+    }
+  }
+  restoreState(name, row) {
+    if (!row) {
+      this.db.prepare("DELETE FROM my_work_file_state WHERE name = ?").run(name);
+      return;
+    }
+    this.db.prepare("UPDATE my_work_file_state SET observed_hash = ?, bases = ?, keys_json = ?, pending_json = ?, pending_delete = ? WHERE name = ?").run(row.observed_hash, row.bases, row.keys_json, row.pending_json, row.pending_delete, name);
+  }
   /**
-   * Record the intent to materialize a projection. Skips when a writer on another
+   * Record the intent to materialize a projection. Returns null when a writer on another
    * connection owns the file or has changed its records since `shared` was read;
    * that writer's newer value wins and the next reconcile projects from it.
+   * Otherwise returns the file's state from before the intent, for completePending.
    */
   stageProjection(name, value, updates, shared, pendingDelete = false) {
     const recordHashes = (source) => {
@@ -29045,10 +29987,16 @@ var SharedLedgerAdapter = class {
       return JSON.stringify([...source.records].filter(([, record2]) => kinds.includes(record2.kind)).map(([key, record2]) => [key, record2.hash]).sort());
     };
     return this.db.transaction(() => {
-      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return false;
+      if (this.state(name).pending_json !== null || recordHashes(this.shared()) !== recordHashes(shared)) return null;
+      const captured = this.db.prepare("SELECT * FROM my_work_file_state WHERE name = ?").get(name) ?? null;
       this.remember(name, value, updates, shared, true, pendingDelete);
-      return true;
+      return { captured };
     }).immediate();
+  }
+  /** Write a projection to its file. False when a newer record, another writer or an external edit came first. */
+  materializeProjection(name, value, updates, shared, pendingDelete = false) {
+    const staged = this.stageProjection(name, value, updates, shared, pendingDelete);
+    return staged !== null && this.completePending(name, value, updates, shared, staged);
   }
   /** Finish an interrupted write. Runs under the write lock so it always finishes the newest intent. */
   finishPendingFile(name) {
@@ -29057,17 +30005,17 @@ var SharedLedgerAdapter = class {
       const current = load(join12(this.directory, name));
       if (prior.pending_json === null) return current;
       const originallyPending = JSON.parse(prior.pending_json);
-      const pending = redactJsonStrings(originallyPending);
-      if (current !== void 0 && digest2(current) !== prior.observed_hash && digest2(current) !== digest2(originallyPending) && digest2(current) !== digest2(pending)) throw new Error("Local file changed during an unfinished shared write");
+      const pending2 = redactJsonStrings(originallyPending);
+      if (current !== void 0 && digest2(current) !== prior.observed_hash && digest2(current) !== digest2(originallyPending) && digest2(current) !== digest2(pending2)) throw new Error("Local file changed during an unfinished shared write");
       if (prior.pending_delete) {
         try {
           unlinkSync2(join12(this.directory, name));
         } catch (error62) {
           if (error62.code !== "ENOENT") throw error62;
         }
-      } else rawWrite(join12(this.directory, name), pending);
-      this.remember(name, pending, this.updatesForFile(name, pending), this.shared(), false);
-      return pending;
+      } else rawWrite(join12(this.directory, name), pending2);
+      this.remember(name, pending2, this.updatesForFile(name, pending2), this.shared(), false);
+      return pending2;
     }).immediate();
   }
   /** Called when a writer replaces its file: commits the shared records, and returns the finish that writes the file
@@ -29133,6 +30081,7 @@ var SharedLedgerAdapter = class {
     if (signature === this.lastSignature && this.lastDiagnostic) return this.lastDiagnostic;
     this.errors = [];
     let finishPending = false;
+    let transientFileFailure = false;
     const names = [.../* @__PURE__ */ new Set([...fixedFiles, ...this.db.prepare("SELECT name FROM my_work_file_state").all().map((row) => row.name)])];
     try {
       names.push(...readdirSync2(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
@@ -29151,6 +30100,7 @@ var SharedLedgerAdapter = class {
           }
         }
       } catch (error62) {
+        transientFileFailure ||= isTransientSqliteBusy(error62) || isTransientFileFailure(error62);
         this.errors.push({ file: name, message: String(error62.message) });
       }
     }
@@ -29178,8 +30128,7 @@ var SharedLedgerAdapter = class {
         continue;
       }
       const updates = this.updatesForFile(name, value);
-      if (this.stageProjection(name, value, updates, shared)) this.completePending(name, value, updates, shared);
-      else projectionSuperseded = true;
+      if (!this.materializeProjection(name, value, updates, shared)) projectionSuperseded = true;
     }
     for (const record2 of shared.records.values()) {
       if (!record2.deleted) continue;
@@ -29189,8 +30138,7 @@ var SharedLedgerAdapter = class {
         if (this.state(name).bases[sharedRecordKey(record2.kind, record2.key)] !== record2.hash) this.remember(name, null, [], shared, false);
         continue;
       }
-      if (this.stageProjection(name, null, [], shared, true)) this.completePending(name, null, [], shared);
-      else projectionSuperseded = true;
+      if (!this.materializeProjection(name, null, [], shared, true)) projectionSuperseded = true;
     }
     const activity = captureActivity ? activitySignature(this.db) : null;
     let copies = {}, copyHash = null;
@@ -29231,9 +30179,10 @@ var SharedLedgerAdapter = class {
       this.storyHash = storyHash;
       this.sharedRevision = final.revision;
     }
-    this.lastSignature = projectionSuperseded || activityPublishFailed || finishPending ? null : this.signature(captureActivity, dataVersion);
+    const retryNeeded = projectionSuperseded || activityPublishFailed || finishPending || transientFileFailure;
+    this.lastSignature = retryNeeded ? null : signature;
     const diagnostics = applySharedProjection(this.db, final, { ledger, deviceId: this.deviceId }).diagnostics;
-    this.lastDiagnostic = { ...diagnostics, files: this.errors };
+    this.lastDiagnostic = { ...diagnostics, files: this.errors, ...retryNeeded ? { retryNeeded: true } : {} };
     return this.lastDiagnostic;
   }
 };
@@ -29324,6 +30273,27 @@ var localDeviceId = settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? "";
 var sharedDatabase = null;
 var stopSharedWriter = null;
 var writes = [];
+var committed = false;
+var rulesChanged = false;
+var pending = false;
+async function wakeLocalWorker() {
+  if (!committed && !pending) return;
+  try {
+    const connection = resolveHarnessLocalWriterConnection(resolveDataDir());
+    if (!connection) return;
+    const { baseUrl: base, auth } = connection;
+    await fetch(base + "/api/work-view/shared-ledger/wake", withHarnessAuth({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ committed, rulesChanged }),
+      // The route only schedules a timer, so a healthy local worker answers at once. The command waits for this before it
+      // exits, so a worker that hangs may cost it one second; the save is done and the compatibility sweep covers the wake.
+      signal: AbortSignal.timeout(1e3),
+      redirect: "error"
+    }, auth));
+  } catch {
+  }
+}
 var command = process.argv[2];
 var writesLedger = ["apply", "record-progress", "record-titles", "record-story"].includes(command) || command === "judge" && process.argv.includes("--apply");
 function openSharedWriter() {
@@ -29332,7 +30302,17 @@ function openSharedWriter() {
   let adapter;
   try {
     localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join13(resolveDataDir(), "settings.json"), localDeviceId);
-    adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join13(resolveDataDir(), "work-view"), deviceId: localDeviceId });
+    adapter = new SharedLedgerAdapter(sharedDatabase, {
+      directory: join13(resolveDataDir(), "work-view"),
+      deviceId: localDeviceId,
+      notify: (change) => {
+        committed = true;
+        rulesChanged ||= Boolean(change?.rules);
+      },
+      onPendingMaterialization: () => {
+        pending = true;
+      }
+    });
   } catch (error62) {
     if (!isTransientSqliteBusy(error62)) throw error62;
     throw new Error(`Another writer held the claude-mem database for longer than ${SQLITE_BUSY_TIMEOUT_MS} ms while this command prepared its shared write (device identity and file-state table), so nothing was saved. Run the command again.`, { cause: error62 });
@@ -29377,6 +30357,7 @@ try {
 } finally {
   stopSharedWriter?.();
   sharedDatabase?.close();
+  await wakeLocalWorker();
 }
 var notes = savedNotes(writes, process.exitCode === 1);
 if (notes) console.error(notes);

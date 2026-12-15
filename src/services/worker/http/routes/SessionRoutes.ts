@@ -6,7 +6,6 @@ import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
-import { logChromaWriteFailure } from '../../search/errors.js';
 import { stripMemoryTags, isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload } from '../../../../utils/tag-stripping.js';
 import { SessionManager } from '../../SessionManager.js';
 import { DatabaseManager } from '../../DatabaseManager.js';
@@ -21,7 +20,8 @@ import type { WorkerService } from '../../../worker-service.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { SessionEventBroadcaster } from '../../events/SessionEventBroadcaster.js';
 import { PrivacyCheckValidator } from '../../validation/PrivacyCheckValidator.js';
-import { MEDIA_PROMPT_PLACEHOLDER } from '../../../sqlite/prompt-storage.js';
+import { MAIN_THREAD_AGENT_ID, MEDIA_PROMPT_PLACEHOLDER } from '../../../sqlite/prompt-storage.js';
+import { parseRulesInjectMode } from '../../../../shared/rules-inject-mode.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH, ensureObserverSessionsDir } from '../../../../shared/paths.js';
@@ -66,6 +66,10 @@ import {
   SELF_HEAL_MAX_ATTEMPTS,
 } from '../../stale-spawn-recovery.js';
 import type { TelegramWrapupFormatterInput } from '../../../integrations/TelegramWrapupNotifier.js';
+import { isValidModeId } from '../../../domain/mode-validation.js';
+import { readProjectModeId } from '../../../../utils/project-mode-file.js';
+import { keepTurnTranscript } from '../../transcript-capture.js';
+import type { ConversationObserverInput, ConversationObserverReply } from '../../conversation-observation.js';
 
 export const MAX_USER_PROMPT_BYTES = 256 * 1024;
 
@@ -134,6 +138,7 @@ export class SessionRoutes extends BaseRouteHandler {
   ) {
     super();
     this.sessionManager.setTelegramWrapupFormatter?.(this.formatTelegramWrapup);
+    this.sessionManager.setConversationObserver?.(this.observeConversation);
   }
 
   /**
@@ -182,7 +187,12 @@ export class SessionRoutes extends BaseRouteHandler {
     return true;
   }
 
-  private formatTelegramWrapup = async (input: TelegramWrapupFormatterInput): Promise<string> => {
+  /**
+   * The provider a standalone request (wrap-up, conversation observation)
+   * goes to: the session's current provider when it has one, otherwise the
+   * one a new generator would pick.
+   */
+  private selectStandaloneProvider(input: { sessionDbId: number; platformSource: string }) {
     const activeSession = this.sessionManager.getSession(input.sessionDbId);
     const claudeProfile = activeSession ? sessionObserverProfileKey(activeSession) : undefined;
     const selection = activeSession?.currentProvider
@@ -198,6 +208,41 @@ export class SessionRoutes extends BaseRouteHandler {
           );
     if (selection.capBlocked) throw new Error('CMEM credits are exhausted and the configured fallback is unavailable');
     const activeModelId = activeSession?.currentProvider ? activeSession.lastModelId : undefined;
+    return { selection, activeModelId };
+  }
+
+  /** TITANS: one conversation-observation request (worker/conversation-observation.ts). */
+  private observeConversation = async (input: ConversationObserverInput): Promise<ConversationObserverReply> => {
+    const { selection, activeModelId } = this.selectStandaloneProvider(input);
+    try {
+      switch (selection.provider) {
+        case 'codex':
+          if (!this.codexAgent) throw new Error('Codex provider is not available');
+          return await this.codexAgent.observeConversation(
+            input, activeModelId === 'codex-default' ? undefined : activeModelId,
+          );
+        case 'gemini':
+          return await this.geminiAgent.observeConversation(input, activeModelId);
+        case 'openrouter':
+          return await this.openRouterAgent.observeConversation(input, activeModelId);
+        case 'openai-compatible':
+          if (!this.openAICompatAgent) throw new Error('OpenAI-compatible provider is not available');
+          return await this.openAICompatAgent.observeConversation(input, activeModelId);
+        default:
+          return await this.sdkAgent.observeConversation(input, activeModelId);
+      }
+    } catch (error) {
+      if (selection.provider === 'openrouter') {
+        recordCmemFallbackIfEligible(error, selection.gatewayProbeClaimId);
+      }
+      throw error;
+    } finally {
+      releaseCmemGatewayProbe(selection.gatewayProbeClaimId);
+    }
+  };
+
+  private formatTelegramWrapup = async (input: TelegramWrapupFormatterInput): Promise<string> => {
+    const { selection, activeModelId } = this.selectStandaloneProvider(input);
 
     try {
       switch (selection.provider) {
@@ -307,6 +352,17 @@ export class SessionRoutes extends BaseRouteHandler {
     return tail;
   }
 
+  private discardOnProviderHold(
+    session: NonNullable<ReturnType<typeof this.sessionManager.getSession>>,
+    reason: 'auth' | 'quota',
+  ): void {
+    this.sessionManager.discardBufferedWork(session.sessionDbId);
+    session.pendingAgentId = null;
+    session.pendingAgentType = null;
+    session.paidSendBudget = undefined;
+    session.pausedReason = reason;
+  }
+
   private async ensureGeneratorRunningLocked(sessionDbId: number, source: string): Promise<void> {
     const session = this.sessionManager.getSession(sessionDbId);
     if (!session) return;
@@ -361,11 +417,7 @@ export class SessionRoutes extends BaseRouteHandler {
     if (selection.capBlocked || (source === 'cmem-cap-fallback' && selectedProvider === 'openrouter')) {
       releaseCmemGatewayProbe(selection.gatewayProbeClaimId);
       if (!session.generatorPromise) {
-        this.sessionManager.discardBufferedWork(sessionDbId);
-        session.pendingAgentId = null;
-        session.pendingAgentType = null;
-        session.paidSendBudget = undefined;
-        session.pausedReason = 'quota';
+        this.discardOnProviderHold(session, 'quota');
       }
       logger.warn('SESSION', 'CMEM credits exhausted and no local provider can take this work', { sessionId: sessionDbId });
       return;
@@ -581,6 +633,9 @@ export class SessionRoutes extends BaseRouteHandler {
         const codexStatus = getDependencyStatus('codex_cli');
         if (codexStatus && isDependencyStatusInCooldown(codexStatus, CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS)) {
           releaseCmemGatewayProbe(gatewayProbeClaimId);
+          if (codexStatus.loginRequired) {
+            this.discardOnProviderHold(session, 'auth');
+          }
           logger.warn('SESSION', 'Skipping Codex generator start until setup is repaired', {
             sessionId: sessionDbId,
             source,
@@ -621,11 +676,7 @@ export class SessionRoutes extends BaseRouteHandler {
         // short rate limit may retain the bounded live buffer; spent quota
         // and refused credentials skip it, including legacy paused work.
         if (cooldown?.window !== 'rate_limit') {
-          this.sessionManager.discardBufferedWork(sessionDbId);
-          session.pendingAgentId = null;
-          session.pendingAgentType = null;
-          session.paidSendBudget = undefined;
-          session.pausedReason = cooldown?.cause === 'auth' ? 'auth' : 'quota';
+          this.discardOnProviderHold(session, cooldown?.cause === 'auth' ? 'auth' : 'quota');
         }
         logger.warn('SESSION', 'Skipping generator start while the provider cooldown is active', {
           sessionId: sessionDbId,
@@ -711,7 +762,10 @@ export class SessionRoutes extends BaseRouteHandler {
     );
     // Read-only admission probe: older workers must not silently ignore nativePromptId.
     app.get('/api/sessions/native-prompt-capability', (_req: Request, res: Response) => {
-      res.json({ nativePromptId: 1 });
+      // `dynamicRules` appears only while the person has it on, so a host that
+      // cannot read the settings asks for no rules, and sends no prompt, otherwise.
+      const sendsRules = parseRulesInjectMode(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_RULES_INJECT_MODE) === 'smart';
+      res.json({ nativePromptId: 1, ...(sendsRules ? { dynamicRules: 1 } : {}) });
     });
     app.post(
       '/api/sessions/init',
@@ -781,6 +835,18 @@ export class SessionRoutes extends BaseRouteHandler {
     return undefined;
   }
 
+  /**
+   * The project's mode for this prompt. A hook that read `.claude-mem.json`
+   * sends `projectMode` (a mode id, or null for none). An older hook sends
+   * nothing, so the worker reads the file from the request's `cwd` itself.
+   */
+  private static projectModeFromBody(body: Record<string, unknown>): string | undefined {
+    const value = body.projectMode;
+    if (typeof value === 'string') return isValidModeId(value) ? value : undefined;
+    if (value === null) return undefined;
+    return readProjectModeId(typeof body.cwd === 'string' ? body.cwd : undefined);
+  }
+
   private static readonly sessionInitByClaudeIdSchema = z.object({
     contentSessionId: z.string().min(1),
     project: z.string().optional(),
@@ -801,6 +867,9 @@ export class SessionRoutes extends BaseRouteHandler {
     // must also be a single token (no whitespace or control characters).
     observerProvider: z.string().min(1).max(200).refine(value => value.trim().length > 0 && !/[\s\x00-\x1f\x7f]/.test(value)).optional().catch(undefined),
     observerClaudeConfigDir: z.string().min(1).max(4096).nullable().optional(),
+    // The mode the project picked in .claude-mem.json, read by the hook; null
+    // means the project picked none. Same drop-don't-fail rule.
+    projectMode: z.string().max(128).nullable().optional().catch(undefined),
   }).passthrough();
 
   private static readonly observationsByClaudeIdSchema = z.object({
@@ -881,6 +950,9 @@ export class SessionRoutes extends BaseRouteHandler {
       toolUseId: typeof tool_use_id === 'string' ? tool_use_id : (typeof toolUseId === 'string' ? toolUseId : undefined),
       orGenerationId: typeof or_generation_id === 'string' ? or_generation_id : (typeof orGenerationId === 'string' ? orGenerationId : undefined),
       orSessionId: typeof or_session_id === 'string' ? or_session_id : (typeof orSessionId === 'string' ? orSessionId : undefined),
+      // Branch-scoped memory; ingest validates both.
+      branch: req.body.branch,
+      commitSha: req.body.commitSha,
     });
 
     if (!result.ok) {
@@ -908,6 +980,8 @@ export class SessionRoutes extends BaseRouteHandler {
       observedBilling,
       observerClaudeConfigDir: SessionRoutes.observerClaudeConfigDirFromBody(req.body),
       cwd,
+      branch: req.body.branch,
+      commitSha: req.body.commitSha,
     }, this.ingestDeps());
 
     if (outcome.status === 'unknown_session') {
@@ -948,6 +1022,7 @@ export class SessionRoutes extends BaseRouteHandler {
     const observerClaudeConfigDir = observerUsesSessionAccount(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))
       ? normalizeSessionObserverConfigDir(SessionRoutes.observerClaudeConfigDirFromBody(req.body))
       : undefined;
+    const projectMode = SessionRoutes.projectModeFromBody(req.body);
 
     const rawPrompt = typeof req.body.prompt === 'string' ? req.body.prompt : undefined;
     const platformSource = this.getPlatformSourceFromRequest(req);
@@ -1226,10 +1301,18 @@ export class SessionRoutes extends BaseRouteHandler {
       savedUserPromptId = nativeAnchor.id;
     } else {
       store.reopenCompletedSession(sessionDbId);
-      savedUserPromptId = store.saveUserPrompt(contentSessionId, promptNumber, cleanedPrompt, sessionDbId);
+      savedUserPromptId = store.saveUserPrompt(
+        contentSessionId, promptNumber, cleanedPrompt, sessionDbId, undefined, undefined, undefined,
+        telemetryAttribution.agentId ?? MAIN_THREAD_AGENT_ID,
+      );
     }
 
     recordWorkStatePrompt(store.db, telemetryAttribution, savedUserPromptId);
+
+    // Layer 3: the turn's full words (user_prompts keeps a shortened copy).
+    keepTurnTranscript(store.db, SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH), {
+      sessionDbId, promptNumber, role: 'user', text: cleanedPrompt,
+    });
 
     // Fire-and-forget cloud sync nudge, beside the write itself so every
     // saved prompt nudges — including cursor sessions, which skip the
@@ -1257,6 +1340,9 @@ export class SessionRoutes extends BaseRouteHandler {
       // unchanged model keeps the provider that already translates it, a new
       // model carries its own provider or none.
       applyObserverSelection(observerSession, observerModel, observerProvider);
+      // Each prompt re-reads .claude-mem.json, so editing or removing the file
+      // takes effect on the next prompt, at the generator's next boundary.
+      this.sessionManager.setSessionMode(sessionDbId, projectMode, 'project');
     }
 
     // The row this request saved, by id. A newest-by-timestamp lookup can
@@ -1275,34 +1361,6 @@ export class SessionRoutes extends BaseRouteHandler {
           created_at_epoch: savedUserPrompt.created_at_epoch
         });
       }
-
-      // Index the saved row even when Cursor defers observer startup.
-      const chromaStart = Date.now();
-      const promptText = savedUserPrompt.prompt_text;
-      this.dbManager.getChromaSync()?.syncUserPrompt(
-        savedUserPrompt.id,
-        savedUserPrompt.memory_session_id,
-        savedUserPrompt.project,
-        promptText,
-        savedUserPrompt.prompt_number,
-        savedUserPrompt.created_at_epoch,
-        savedUserPrompt.platform_source
-      ).then(() => {
-        const chromaDuration = Date.now() - chromaStart;
-        const truncatedPrompt = promptText.length > 60
-          ? promptText.substring(0, 60) + '...'
-          : promptText;
-        logger.debug('CHROMA', 'User prompt synced', {
-          promptId: savedUserPrompt.id,
-          duration: `${chromaDuration}ms`,
-          prompt: truncatedPrompt
-        });
-      }).catch((error) => {
-        logChromaWriteFailure('CHROMA', 'User prompt sync failed, continuing without vector search', {
-          promptId: savedUserPrompt.id,
-          prompt: promptText.length > 60 ? promptText.substring(0, 60) + '...' : promptText
-        }, error);
-      });
     }
 
     if (observerSession) {
@@ -1320,6 +1378,10 @@ export class SessionRoutes extends BaseRouteHandler {
         // provider, a new model carries its own provider or none.
         applyObserverSelection(session, observerModel, observerProvider);
       }
+      // With or without a live session: before one exists the manager
+      // remembers (or forgets) the project's mode for when Cursor's first
+      // observation creates it.
+      this.sessionManager.setSessionMode(sessionDbId, projectMode, 'project');
       logger.debug('HTTP', 'session-init: Skipping SDK agent init for Cursor platform', { sessionDbId, promptNumber });
     }
 

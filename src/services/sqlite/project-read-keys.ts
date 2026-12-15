@@ -38,7 +38,7 @@ export function foldSqliteProjectKey(key: string): string {
 /**
  * Every stored key a read of `projects` has to match: each project and every
  * other spelling of it stored here (SQLite compares project keys
- * case-insensitively, Chroma's metadata filters exactly; #3531), plus the
+ * case-insensitively), plus the
  * projects merged wholesale into one of them. Only a whole merge promotes its
  * source to a read key: every row stored under the source (observations and
  * session_summaries alike) carries `merged_into_project` = one of the
@@ -59,7 +59,7 @@ export function projectReadKeys(
   if (requested.length === 0) return [];
   return db.transaction(() => {
     const keys = new Set(requested);
-    // SQLite NOCASE folds ASCII only. Keep every literal spelling for Chroma,
+    // SQLite NOCASE folds ASCII only. Keep every stored spelling,
     // but another spelling of an already queried key needs no extra pass.
     const queried = new Set(requested.map(foldSqliteProjectKey));
     for (;;) {
@@ -80,12 +80,17 @@ export function projectReadKeys(
 function readProjectKeyPass(db: Database, requested: string[], includeStoredSpellings: boolean): string[] {
   // Every lookup uses the same list; reuse its bind slots across the compound query.
   const placeholders = requested.map((_, i) => `?${i + 1}`).join(',');
+  // DISTINCT in every arm: the compound UNION is evaluated by merge, which
+  // sorts each arm's output first. Without it every arm hands the merge one
+  // row per observation or summary of the project, and on a large project
+  // those sorts spill to SQLite temp files on every call (#7090). A DISTINCT
+  // arm keeps only the handful of spellings in its temp b-tree.
   const lookups = includeStoredSpellings ? [
-    `SELECT project AS key FROM sdk_sessions WHERE project COLLATE NOCASE IN (${placeholders})`,
-    `SELECT project FROM observations WHERE project COLLATE NOCASE IN (${placeholders})`,
-    `SELECT merged_into_project FROM observations WHERE merged_into_project COLLATE NOCASE IN (${placeholders})`,
-    `SELECT project FROM session_summaries WHERE project COLLATE NOCASE IN (${placeholders})`,
-    `SELECT merged_into_project FROM session_summaries WHERE merged_into_project COLLATE NOCASE IN (${placeholders})`,
+    `SELECT DISTINCT project AS key FROM sdk_sessions WHERE project COLLATE NOCASE IN (${placeholders})`,
+    `SELECT DISTINCT project FROM observations WHERE project COLLATE NOCASE IN (${placeholders})`,
+    `SELECT DISTINCT merged_into_project FROM observations WHERE merged_into_project COLLATE NOCASE IN (${placeholders})`,
+    `SELECT DISTINCT project FROM session_summaries WHERE project COLLATE NOCASE IN (${placeholders})`,
+    `SELECT DISTINCT merged_into_project FROM session_summaries WHERE merged_into_project COLLATE NOCASE IN (${placeholders})`,
   ] : [];
   // Projects whose every stored row is stamped into one of `projects`.
   // Both sides use covering indexes. The row-id membership check can stop
@@ -93,9 +98,9 @@ function readProjectKeyPass(db: Database, requested: string[], includeStoredSpel
   // Already-known projects need no whole-merge check on later chain passes.
   lookups.push(
     `SELECT candidates.key FROM (
-        SELECT project AS key FROM observations WHERE merged_into_project COLLATE NOCASE IN (${placeholders})
+        SELECT DISTINCT project AS key FROM observations WHERE merged_into_project COLLATE NOCASE IN (${placeholders})
         UNION
-        SELECT project AS key FROM session_summaries WHERE merged_into_project COLLATE NOCASE IN (${placeholders})
+        SELECT DISTINCT project AS key FROM session_summaries WHERE merged_into_project COLLATE NOCASE IN (${placeholders})
       ) candidates
       WHERE candidates.key COLLATE NOCASE NOT IN (${placeholders})
         AND NOT EXISTS (

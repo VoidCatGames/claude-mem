@@ -18,6 +18,7 @@ import { updateGrokContextForProject } from '../../integrations/GrokBuildRules.j
 import { notifyTelegram } from '../../integrations/TelegramNotifier.js';
 import { notifyNotion } from '../../integrations/NotionExporter.js';
 import { notifyHindsight } from '../../integrations/HindsightExporter.js';
+import { notifyGbrain } from '../../integrations/GbrainExporter.js';
 import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPusher.js';
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
@@ -32,6 +33,7 @@ import {
 import { recycleObserverConversation } from '../session/recycle-conversation.js';
 import { OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON } from '../session/abort-reason.js';
 import { clearRejectedOutput, recordRejectedOutput } from '../session/OutputRecovery.js';
+import { isClaimedBatchOutOfPaidSends } from '../paid-send-budget.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
 import { sessionObserverProfileKey } from '../../../shared/observer-account.js';
@@ -41,7 +43,6 @@ import type { SessionManager } from '../SessionManager.js';
 import type { WorkerRef, StorageResult } from './types.js';
 import { broadcastObservation, broadcastSummary } from './ObservationBroadcaster.js';
 import { telemetryBuffer } from '../../telemetry/buffer.js';
-import { logChromaWriteFailure } from '../search/errors.js';
 import { linkAttachmentRefs, type ResponseMediaContext } from '../../media/inference.js';
 import { observationMediaFromMetadata } from '../../media/feed.js';
 import { captureOnlyLinkWrites, hasWaitingCaptureOnlyEvents, skippedTurnCaptureOnlyLinkWrites, withWaitingCaptureOnlyLinkWrites, writeMediaEventResults, writeObservationMediaLinks, type MediaLinkageWriteResult, type ObservationLinkWrite } from '../../media/linkage.js';
@@ -54,6 +55,7 @@ import {
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
 import { hasSummaryProgress } from './summary-content.js';
 import type { Database } from 'bun:sqlite';
+import { resolveSessionMode } from '../session/session-mode.js';
 
 type ObservationFileEvidenceMessage = Pick<PendingMessage, 'type' | 'tool_name' | 'tool_input' | 'tool_response'>;
 
@@ -421,6 +423,27 @@ export function snapshotResponseContext(session: ActiveSession, media?: Response
  * events confirmed with this batch; they get a result but no observation rows.
  */
 interface TurnMediaEventKeys { attributed: string[]; unattributed: string[] }
+
+/**
+ * Branch-scoped memory: the checkout commit to stamp on this turn's rows.
+ * Observations get one only when every claimed observation agrees (the batch
+ * barrier makes that the normal case); otherwise they stay unstamped, which
+ * means visible on every branch. The summary prefers its own Stop's commit.
+ */
+export function claimedGitHeads(claimed: PendingMessageWithId[]): {
+  observations: { branch: string | null; commitSha: string } | null;
+  summary: { branch: string | null; commitSha: string } | null;
+} {
+  const observationMessages = claimed.filter(message => message.type === 'observation');
+  const first = observationMessages[0];
+  const observations = first?.commitSha
+    && observationMessages.every(message => message.commitSha === first.commitSha && (message.branch ?? null) === (first.branch ?? null))
+    ? { branch: first.branch ?? null, commitSha: first.commitSha }
+    : null;
+  const stop = [...claimed].reverse().find(message => message.type === 'summarize' && message.commitSha);
+  const summary = stop?.commitSha ? { branch: stop.branch ?? null, commitSha: stop.commitSha } : observations;
+  return { observations, summary };
+}
 
 function claimedMessagesFor(session: ActiveSession, sessionManager: SessionManager): PendingMessageWithId[] {
   if (session.transientMessageSource) return session.transientMessageSource.getClaimedMessages();
@@ -797,7 +820,7 @@ export async function processAgentResponse(
     session.conversationHistory.push({ role: 'assistant', content: text });
   }
 
-  const parsed = parseAgentXml(text, session.contentSessionId);
+  const parsed = parseAgentXml(text, session.contentSessionId, { mode: resolveSessionMode(session) });
 
   // Provider enum for telemetry, derived once so the invalid-output and
   // success paths stamp the same value.
@@ -953,10 +976,12 @@ export async function processAgentResponse(
     // confirming it lost the batch silently. It earns the batch one more try,
     // in a fresh generation (the reply stays out of the next request); a second
     // rejection of the same batch drops it with an error, so one stubborn batch
-    // can neither loop nor stall the queue behind it. An init reply has no
-    // batch, and is confirmed as before.
+    // can neither loop nor stall the queue behind it. An earlier send of the
+    // batch that ended without a reply counts too: with no paid send left there
+    // is no retry to ask for, and the failure is reported now. An init reply has
+    // no batch, and is confirmed as before.
     const answersQueuedWork = session.lastGeneratorSource !== 'init' && session.claimedMessageIds.length > 0;
-    if (answersQueuedWork && recordRejectedOutput(session) === 'retry') {
+    if (answersQueuedWork && recordRejectedOutput(session) === 'retry' && !isClaimedBatchOutOfPaidSends(session)) {
       logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response — asking for the queued batch again in a fresh generation`, {
         sessionId: session.sessionDbId,
         outputClass,
@@ -976,21 +1001,22 @@ export async function processAgentResponse(
 
     if (answersQueuedWork) {
       clearRejectedOutput(session);
-      // A provider that answers the same batch twice without usable output is
-      // not serving it. When the fallback (by default the Anthropic plan) can
-      // take the work, hold the provider briefly and hand the batch there in a
-      // fresh generation instead of dropping it. Once there, the batch gets
-      // the same one retry; the fallback is never routed around itself.
+      // A provider that gives no usable output for the same batch in two tries
+      // is not serving it. When the fallback (by default the Anthropic plan) can
+      // take the work, hold the provider briefly and send what comes next there.
+      // This batch does not go along: its paid-send budget covers every
+      // provider and is spent, so the generator's exit parks it. The fallback
+      // is never routed around itself.
       const fallback = session.currentProvider && !session.isTransientRecovery
         ? routeAroundUnservableProviderIfLoaded(
           session.currentProvider,
-          `The observer answered a queued batch twice without observation XML (${outputClass})`,
+          `The observer gave no usable output for a queued batch in two tries (${outputClass})`,
           'unavailable',
           session.observerProfile,
         )
         : null;
       if (fallback !== null) {
-        logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response again for the same queued batch — handing it to the ${fallback} fallback`, {
+        logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response and the queued batch has no paid send left — not sending it again; new activity goes to the ${fallback} fallback`, {
           sessionId: session.sessionDbId,
           outputClass,
           preview,
@@ -1006,13 +1032,13 @@ export async function processAgentResponse(
         worker?.broadcastProcessingStatus?.();
         return null;
       }
-      logger.error('PARSER', `${agentName} returned non-XML ${outputClass} response again for the same queued batch — dropping it`, {
+      logger.error('PARSER', `${agentName} returned non-XML ${outputClass} response and the queued batch has no try left — dropping it`, {
         sessionId: session.sessionDbId,
         outputClass,
         preview,
         ...replyDiagnostics,
       });
-      recordObserverFailure(providerName, `The observer answered a queued batch twice without observation XML (${outputClass}); the batch was dropped`);
+      recordObserverFailure(providerName, `The observer gave no usable output for a queued batch in two tries (${outputClass}); the batch was dropped`);
       recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, session, sessionManager), session.sessionDbId, context.promptNumber);
     } else {
       logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response to a prompt with no queued batch`, {
@@ -1136,7 +1162,7 @@ export async function processAgentResponse(
   });
 
   // Storage skips an observation without a title, and everything after it pairs
-  // parsed observations with stored ids by position (Chroma sync, SSE, alerts,
+  // parsed observations with stored ids by position (SSE, alerts,
   // the brainbeat webhook). Drop them here so one list feeds both sides: a
   // skipped row in the middle would shift every later id onto the wrong one.
   // Attachment refs are resolved against the labels frozen when the request
@@ -1166,6 +1192,7 @@ export async function processAgentResponse(
   // Summarize the batch once: every stored observation shares the same tool-error
   // qualification, and re-parsing each tool_response per observation is wasted work.
   const batchError = summarizeBatchToolErrorQualification(claimedMessages);
+  const gitHeads = claimedGitHeads(claimedMessages);
   const labeledObservations = storableObservations.map(({ attachments: _attachmentLabels, ...obs }) => {
     const metadata = deriveObservationMetadata(obs, lineAnchors, claimedMessages, batchError);
     return {
@@ -1173,6 +1200,7 @@ export async function processAgentResponse(
       agent_type: context.pendingAgentType,
       agent_id: context.pendingAgentId,
       ...(metadata !== null ? { metadata } : {}),
+      ...(gitHeads.observations ? { branch: gitHeads.observations.branch, commit_sha: gitHeads.observations.commitSha } : {}),
     };
   });
 
@@ -1194,6 +1222,7 @@ export async function processAgentResponse(
         committedToolUses: claimedToolUseIds.length > 0
           ? { platformSource: session.platformSource, contentSessionId: session.contentSessionId, toolUseIds: claimedToolUseIds }
           : undefined,
+        summaryGitHead: gitHeads.summary,
       }
     );
     // Events a skipped turn of this prompt left waiting link to this turn's
@@ -1214,6 +1243,7 @@ export async function processAgentResponse(
         );
         return stored;
       })();
+      sessionStore.notifySearchDocumentsSaved(result.observationIds, result.summaryId);
     }
   } finally {
     session.pendingAgentId = null;
@@ -1428,6 +1458,27 @@ export async function processAgentResponse(
     createdAtEpoch: result.createdAtEpoch,
   });
 
+  // Optional gbrain export (off unless CLAUDE_MEM_GBRAIN_ENABLED). Only rows
+  // this turn inserted: an exact duplicate reuses an earlier id and is not a
+  // new observation. Queues and returns; page writes never fail capture.
+  const insertedObservationIds = new Set(result.insertedObservationIds ?? []);
+  const gbrainObservations: typeof fresh.observations = [];
+  const gbrainObservationIds: number[] = [];
+  fresh.observations.forEach((observation, index) => {
+    const observationId = fresh.observationIds[index];
+    if (observationId === undefined) return;
+    if (result.insertedObservationIds && !insertedObservationIds.has(observationId)) return;
+    gbrainObservations.push(observation);
+    gbrainObservationIds.push(observationId);
+  });
+  notifyGbrain({
+    observations: gbrainObservations,
+    observationIds: gbrainObservationIds,
+    project: context.project,
+    memorySessionId: registeredMemorySessionId,
+    createdAtEpoch: result.createdAtEpoch,
+  });
+
   // Growing Grok Bot INDEX: any new observation (any project) can fill a
   // thin seat diary via the house fallback, so refresh all mapped seats.
   notifyGrokBotIndex();
@@ -1446,14 +1497,12 @@ export async function processAgentResponse(
   );
 
   await syncAndBroadcastSummary(
-    summary,
     summaryForStore,
     result,
     session,
     context,
     dbManager,
     worker,
-    agentName,
     registeredMemorySessionId
   );
 
@@ -1574,13 +1623,7 @@ async function syncAndBroadcastObservations(
     return;
   }
 
-  // Dedupe observation IDs before sync/broadcast: storeObservations may collapse
-  // multiple parsed observations onto the same row via content_hash, producing
-  // duplicate IDs. Syncing them 1:1 triggers repeated Chroma "IDs already exist"
-  // reconciles. See issue #2240.
-  // Skip Tier-0 dedup merges (#3038): a merge reuses an existing row, so syncing
-  // the new parsed content under that id would overwrite the canonical row's
-  // Chroma vector and broadcast text the row does not hold.
+  // Broadcast each stored row once. Tier-0 merges reuse a row with different text.
   const handledObservationIds = new Set<number>();
 
   for (let observationIndex = 0; observationIndex < result.observationIds.length; observationIndex++) {
@@ -1596,32 +1639,6 @@ async function syncAndBroadcastObservations(
       });
       continue;
     }
-    const chromaStart = Date.now();
-
-    dbManager.getChromaSync()?.syncObservation(
-      obsId,
-      memorySessionId,
-      context.project,
-      obs,
-      context.promptNumber,
-      result.createdAtEpoch,
-      session.platformSource
-    ).then(() => {
-      const chromaDuration = Date.now() - chromaStart;
-      logger.debug('CHROMA', 'Observation synced', {
-        obsId,
-        duration: `${chromaDuration}ms`,
-        type: obs.type,
-        title: obs.title || '(untitled)'
-      });
-    }).catch((error) => {
-      logChromaWriteFailure('CHROMA', `${agentName} chroma sync failed, continuing without vector search`, {
-        obsId,
-        type: obs.type,
-        title: obs.title || '(untitled)'
-      }, error);
-    });
-
     dbManager.getCloudSync()?.notify();
 
     // Media refs come from the committed row, so SSE carries exactly what the
@@ -1637,6 +1654,8 @@ async function syncAndBroadcastObservations(
       : undefined;
 
     const qualification = projectToolErrorQualification(obs.metadata);
+    // Read from the saved row: a reused row may have lost its stamp.
+    const branch = savedRowBranch(dbManager, 'observations', obsId);
     broadcastObservation(worker, {
       id: obsId,
       memory_session_id: memorySessionId,
@@ -1657,6 +1676,7 @@ async function syncAndBroadcastObservations(
       created_at_epoch: result.createdAtEpoch,
       ...qualification,
       ...(media ? { media } : {}),
+      ...(branch ? { branch } : {}),
     });
   }
 
@@ -1683,15 +1703,23 @@ async function syncAndBroadcastObservations(
   }
 }
 
+/** The branch a saved row carries, so a live viewer row matches the paged feed. */
+function savedRowBranch(dbManager: DatabaseManager, table: 'observations' | 'session_summaries', id: number): string | null {
+  try {
+    const row = dbManager.getSessionStore().db.prepare(`SELECT branch FROM ${table} WHERE id = ?`).get(id) as { branch: unknown } | null;
+    return typeof row?.branch === 'string' && row.branch ? row.branch : null;
+  } catch {
+    return null;
+  }
+}
+
 async function syncAndBroadcastSummary(
-  summary: ParsedSummary | null,
   summaryForStore: { request: string; investigated: string; learned: string; completed: string; next_steps: string; notes: string | null } | null,
   result: StorageResult,
   session: ActiveSession,
   context: ResponseContext,
   dbManager: DatabaseManager,
   worker: WorkerRef | undefined,
-  agentName: string,
   memorySessionId: string
 ): Promise<void> {
   if (!summaryForStore || !result.summaryId) {
@@ -1701,33 +1729,9 @@ async function syncAndBroadcastSummary(
     return;
   }
 
-  const chromaStart = Date.now();
-
-  dbManager.getChromaSync()?.syncSummary(
-    result.summaryId,
-    memorySessionId,
-    context.project,
-    summaryForStore,
-    context.promptNumber,
-    result.createdAtEpoch,
-    session.platformSource,
-    result.summaryUpdated === true
-  ).then(() => {
-    const chromaDuration = Date.now() - chromaStart;
-    logger.debug('CHROMA', 'Summary synced', {
-      summaryId: result.summaryId,
-      duration: `${chromaDuration}ms`,
-      request: summaryForStore.request || '(no request)'
-    });
-  }).catch((error) => {
-    logChromaWriteFailure('CHROMA', `${agentName} chroma sync failed, continuing without vector search`, {
-      summaryId: result.summaryId,
-      request: summaryForStore.request || '(no request)'
-    }, error);
-  });
-
   dbManager.getCloudSync()?.notify();
 
+  const branch = savedRowBranch(dbManager, 'session_summaries', result.summaryId);
   broadcastSummary(worker, {
     id: result.summaryId,
     session_id: session.contentSessionId,
@@ -1740,7 +1744,8 @@ async function syncAndBroadcastSummary(
     notes: summaryForStore!.notes,
     project: context.project,
     prompt_number: context.promptNumber,
-    created_at_epoch: result.createdAtEpoch
+    created_at_epoch: result.createdAtEpoch,
+    ...(branch ? { branch } : {}),
   });
 
   updateCursorContextForProject(context.project).catch(error => {

@@ -26,7 +26,14 @@ import {
 } from './response-pacer.js';
 import { telemetryBuffer } from '../../telemetry/buffer.js';
 import { observerUsageLogFields } from '../observer-usage.js';
-import { AMBIGUOUS_QUOTA_MESSAGE, CLAUDE_LOGIN_UNREADABLE_CODE, recordObserverFailure, type ObserverQuotaReason } from '../../../shared/observer-health.js';
+import {
+  AMBIGUOUS_QUOTA_MESSAGE,
+  CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
+  CLAUDE_LOGIN_UNREADABLE_CODE,
+  recordObserverFailure,
+  type ObserverQuotaReason,
+} from '../../../shared/observer-health.js';
+import { MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX } from '../../../shared/oauth-token.js';
 import { explainQuotaAbort, globalRateLimitStore } from '../RateLimitStore.js';
 import {
   CODEX_CLI_SETUP_REMEDIATION,
@@ -59,6 +66,7 @@ function scopeContextOf(session: ActiveSession): ProviderScopeContext {
 import {
   CmemAllowanceExhaustedError,
   CODEX_COOLDOWN_REFUSAL_CODE,
+  CODEX_LOGIN_REQUIRED_CODE,
   DEADLINE_EXCEEDED_CODE,
   PAID_SEND_BUDGET_EXHAUSTED_CODE,
   isClassified,
@@ -185,6 +193,7 @@ export async function startGeneratorWithProvider(
   // keep the session out of every automatic sweep for good.
   session.pausedReason = null;
   session.providerSwitchPending = false;
+  session.modeSwitchPending = false;
 
   if (session.abortController.signal.aborted) {
     logger.debug('SESSION', 'Resetting aborted AbortController before starting generator', {
@@ -267,7 +276,7 @@ export async function startGeneratorWithProvider(
         });
         return;
       }
-      // The same shape for Codex: a missing CLI or ChatGPT login, or a model,
+      // The same shape for Codex: a missing CLI, or a model,
       // effort or isolation Codex refuses, fails every retry the same way, so
       // the buffered work waits behind the codex_cli gate instead of being
       // finalized. Unlike a Claude setup failure it is booked in observer-health
@@ -276,11 +285,18 @@ export async function startGeneratorWithProvider(
       // booking it again would restart the recheck window and count one outage
       // many times.
       if (provider === 'codex' && isClassified(error) && error.kind === 'setup_required') {
-        skipGeneratorExitFinalization = true;
-        session.pausedReason = 'setup_required';
+        const loginRequired = error.code === CODEX_LOGIN_REQUIRED_CODE;
+        if (loginRequired) {
+          // Keep the local setup diagnostic and its five-minute recheck, but
+          // use the normal auth exit to discard inputs and preserve receipts.
+          session.abortReason = `auth:${CODEX_LOGIN_REQUIRED_CODE}`;
+        } else {
+          skipGeneratorExitFinalization = true;
+          session.pausedReason = 'setup_required';
+        }
         if (disableResume) session.recoveryFailureReason = 'setup_required';
         if (error.code !== CODEX_COOLDOWN_REFUSAL_CODE) {
-          recordCodexCliSetupRequired(error.message, error.action);
+          recordCodexCliSetupRequired(error.message, error.action, loginRequired);
           recordObserverFailure(provider, {
             message: error.message,
             kind: error.kind,
@@ -540,13 +556,19 @@ export async function startGeneratorWithProvider(
       // the notice says that, with the item it read, instead: /login cannot
       // help a user whose terminal is already signed in to another profile.
       const unreadableLoginReason = session.unusableClaudeLoginReason ?? null;
+      const isMacOsKeychainFailure = unreadableLoginReason?.includes(MACOS_KEYCHAIN_LOOKUP_FAILED_PREFIX) ?? false;
       if (reason === 'auth:observer_text' && provider === 'claude' && !failureBooked) {
-        recordObserverFailure(provider, unreadableLoginReason ? {
+        recordObserverFailure(provider, unreadableLoginReason ? (isMacOsKeychainFailure ? {
+          message: `claude-mem could not read your Claude Code login: ${unreadableLoginReason}`,
+          kind: 'auth_invalid',
+          code: CLAUDE_KEYCHAIN_LOOKUP_FAILED_CODE,
+          action: 'If `claude auth status` says you are logged in, run `npx claude-mem restart` so the worker regains macOS keychain access. If you are logged out, run /login',
+        } : {
           message: `claude-mem could not read your Claude Code login: ${unreadableLoginReason}`,
           kind: 'auth_invalid',
           code: CLAUDE_LOGIN_UNREADABLE_CODE,
           action: 'If `claude auth status` says you are logged out, run /login. If it says you are logged in, your terminal uses another credential profile (CLAUDE_CONFIG_DIR / CLAUDE_SECURESTORAGE_CONFIG_DIR): run `claude setup-token` and put the token in ~/.claude-mem/.env as CLAUDE_CODE_OAUTH_TOKEN',
-        } : {
+        }) : {
           message: 'Claude Code could not authenticate the observer',
           kind: 'auth_invalid',
           action: 'Run /login in Claude Code (or `claude auth login` in a terminal) to refresh the observer credentials. If you are already signed in, check the worker log for OAUTH credential-store lookup errors',
@@ -650,10 +672,15 @@ export async function startGeneratorWithProvider(
       if (reason === 'overflow:recycle') {
         resumeGeneratorLater(session, 0, 'overflow-recycle', ensureGeneratorRunning);
       }
-      // A queued batch answered with neither XML nor the skip sentinel gets its
-      // one more try now, in a fresh generation; ResponseProcessor bounds it to
-      // one retry per batch, so this cannot loop.
-      if (normalizedReason === 'output_retry') {
+      // A fresh generation, including a fallback after rejected output, shares
+      // the batch's remaining sends. A spent batch is parked and never resent;
+      // only work behind it, if any, is resumed.
+      const parked = normalizedReason === 'output_retry' || reason === 'transport:response_stall'
+        ? sessionManager.parkBatchOnSpentPaidSendBudget?.(session) ?? []
+        : [];
+      const nothingLeftAfterParking = parked.length > 0
+        && sessionManager.getMessageBuffer().getPendingCount(session.sessionDbId) === 0;
+      if (normalizedReason === 'output_retry' && !nothingLeftAfterParking) {
         resumeGeneratorLater(session, 0, 'output-retry', ensureGeneratorRunning);
       }
       // A generation that kept drifting off the observation schema was ended
@@ -671,14 +698,6 @@ export async function startGeneratorWithProvider(
       // no later ingest guaranteed to pick it up. Resume after a delay, a
       // bounded number of times in a row; an answered queued-work turn resets
       // the count (#4066).
-      // The stalled prompt was a paid send of its batch (ClaudeProvider counts
-      // it): a batch whose budget is spent is parked rather than resumed, and
-      // only work behind it, if any, is.
-      const parkedOnStall = reason === 'transport:response_stall'
-        ? sessionManager.parkBatchOnSpentPaidSendBudget?.(session) ?? []
-        : [];
-      const nothingLeftAfterParking = parkedOnStall.length > 0
-        && sessionManager.getMessageBuffer().getPendingCount(session.sessionDbId) === 0;
       if (reason === 'transport:response_stall' && !nothingLeftAfterParking) {
         const { resume, attempts } = planResponseStallResume(session);
         if (!resume) {

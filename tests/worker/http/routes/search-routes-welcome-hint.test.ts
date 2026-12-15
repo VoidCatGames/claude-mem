@@ -111,7 +111,47 @@ describe('SearchRoutes Welcome Hint', () => {
     delete process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED;
     delete process.env.CLAUDE_MEM_WORK_STATE_ENABLED;
     delete process.env.CLAUDE_MEM_WORKER_PORT;
+    delete process.env.CLAUDE_MEM_RULES_INJECT_MODE;
     if (existsSync(observerHealthPath)) rmSync(observerHealthPath, { force: true });
+  });
+
+  it('keeps the full memory timeline but only loads rules for the requesting checkout', async () => {
+    process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED = 'false';
+    process.env.CLAUDE_MEM_WORK_STATE_ENABLED = 'false';
+    process.env.CLAUDE_MEM_RULES_INJECT_MODE = 'smart';
+    const db = new Database(':memory:');
+    const cwd = mkdtempSync(join(tmpdir(), 'rules-checkout-'));
+    try {
+      db.exec('CREATE TABLE work_state_entries (id INTEGER PRIMARY KEY, project TEXT, list_name TEXT, fields TEXT, created_at_epoch INTEGER)');
+      const project = getProjectContext(cwd).primary;
+      const projects = [project, 'unrelated'];
+      for (const name of projects) {
+        db.prepare("INSERT INTO work_state_entries(project,list_name,fields,created_at_epoch) VALUES ('home','my-rules',?,1)").run(JSON.stringify({
+          task: 'Rule: own_' + name, rule_id: 'own_' + name, status: 'on', set_by: 'owner', scope_tier: 'project',
+          scope_name: name, then: 'Use instructions for ' + name,
+        }));
+      }
+      mockSessionStore.db = db;
+      mockSessionStore.getLocalSyncDeviceId = () => '';
+      const handler = captureContextInjectHandler(new SearchRoutes(mockSearchManager));
+      await handler({ query: { projects: projects.join(','), cwd } } as any, createMockRes() as any);
+      await new Promise(resolve => setImmediate(resolve));
+      const input = (generateContextStub.mock.calls[0] as unknown[])[0] as { projects: string[]; standingRules: { lines: string[] } };
+      expect(input.projects).toEqual(projects);
+      expect(input.standingRules.lines).toEqual([`- [In ${project}] Use instructions for ${project}`]);
+
+      const remote = join(cwd, 'missing', 'unrelated');
+      for (const scope of [projects, [project]]) {
+        generateContextStub.mockClear();
+        await handler({ query: { projects: scope.join(','), cwd: remote } } as any, createMockRes() as any);
+        await new Promise(resolve => setImmediate(resolve));
+        const request = (generateContextStub.mock.calls[0] as unknown[])[0] as { standingRules?: { lines: string[] } };
+        expect(request.standingRules?.lines).toEqual(scope.length === 1 ? [`- [In ${project}] Use instructions for ${project}`] : undefined);
+      }
+    } finally {
+      db.close();
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it('passes dynamic notice reserves to whole-item rendering without overwriting the ordinary cache', async () => {
@@ -365,7 +405,7 @@ describe('SearchRoutes Welcome Hint', () => {
 
       let remove: ((req: Request, res: Response) => void) | undefined;
       const dataRoutes = new DataRoutes({} as any,
-        { getSessionStore: () => store, getCloudSync: () => null, getChromaSync: () => null } as any,
+        { getSessionStore: () => store, getCloudSync: () => null } as any,
         {} as any, { broadcast: () => {} } as any, {} as any, Date.now());
       dataRoutes.setupRoutes({ get: () => {}, post: () => {}, delete: (path: string, fn: typeof remove) => {
         if (path === '/api/observation/:id') remove = fn;
@@ -401,7 +441,7 @@ describe('SearchRoutes Welcome Hint', () => {
     const handler = captureContextInjectHandler(new SearchRoutes(mockSearchManager));
     const req = { query: { projects: '/path/to/empty-project' } } as unknown as Request;
     try {
-      for (const plan of ['none', 'trial', 'pro', 'teambrain_seat']) {
+      for (const plan of ['none', 'trial', 'pro', 'cloud_sync', 'teambrain_seat']) {
         process.env.CLAUDE_MEM_PRO_PLAN = plan;
         const res = createMockRes();
         handler(req, res as unknown as Response);
@@ -409,7 +449,7 @@ describe('SearchRoutes Welcome Hint', () => {
 
         const body = (res.send as any).mock.calls[0][0] as string;
         expect(body).toContain('# claude-mem status');
-        expect(body.includes('https://cmem.ai/pro?from=welcome-hint')).toBe(plan === 'none');
+        expect(body.includes('https://cmem.ai/cloud-sync?from=welcome-hint')).toBe(plan === 'none');
       }
     } finally {
       if (previousPlan === undefined) delete process.env.CLAUDE_MEM_PRO_PLAN;
